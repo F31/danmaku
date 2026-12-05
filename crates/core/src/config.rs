@@ -231,14 +231,10 @@ impl Config {
     /// half-written file is retried, matching reader.py:965-973).
     pub fn try_load(path: impl AsRef<Path>) -> Result<Config, String> {
         let mut merged = Config::defaults_value();
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let text = strip_bom(&bytes);
-                let user: Value =
-                    serde_json::from_slice(text.as_bytes()).map_err(|e| e.to_string())?;
-                deep_merge(&mut merged, &user);
-            }
-            Err(_) => {} // missing -> defaults
+        if let Ok(bytes) = std::fs::read(path) {
+            let text = strip_bom(&bytes);
+            let user: Value = serde_json::from_slice(text.as_bytes()).map_err(|e| e.to_string())?;
+            deep_merge(&mut merged, &user);
         }
         serde_json::from_value(merged).map_err(|e| e.to_string())
     }

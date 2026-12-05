@@ -260,7 +260,9 @@ mod tests {
             }
         }));
         match p {
-            Parsed::Event(Event::Gift { nick, item, num, .. }) => {
+            Parsed::Event(Event::Gift {
+                nick, item, num, ..
+            }) => {
                 assert_eq!(nick, "inner");
                 assert_eq!(item, "玫瑰");
                 assert_eq!(num, 4);
@@ -272,27 +274,40 @@ mod tests {
     #[test]
     fn member_social_like() {
         assert_eq!(
-            parse_message(&json!({"method":"WebcastMemberMessage","action":1,"user":{"nickname":"a"}})),
+            parse_message(
+                &json!({"method":"WebcastMemberMessage","action":1,"user":{"nickname":"a"}})
+            ),
             Parsed::Event(Event::EnterRoom { nick: "a".into() })
         );
         assert_eq!(
-            parse_message(&json!({"method":"WebcastMemberMessage","action":2,"user":{"nickname":"a"}})),
+            parse_message(
+                &json!({"method":"WebcastMemberMessage","action":2,"user":{"nickname":"a"}})
+            ),
             Parsed::Ignored
         );
         assert_eq!(
-            parse_message(&json!({"method":"WebcastSocialMessage","action":1,"user":{"nickname":"a"}})),
+            parse_message(
+                &json!({"method":"WebcastSocialMessage","action":1,"user":{"nickname":"a"}})
+            ),
             Parsed::Event(Event::Follow { nick: "a".into() })
         );
         assert_eq!(
-            parse_message(&json!({"method":"WebcastLikeMessage","count":0,"user":{"nickname":"a"}})),
-            Parsed::Event(Event::Like { nick: "a".into(), count: 1 })
+            parse_message(
+                &json!({"method":"WebcastLikeMessage","count":0,"user":{"nickname":"a"}})
+            ),
+            Parsed::Event(Event::Like {
+                nick: "a".into(),
+                count: 1
+            })
         );
     }
 
     #[test]
     fn system_and_ignored() {
         assert_eq!(
-            parse_message(&json!({"type":"system","code":"ROOM_ONLINE","message":"go","live_name":"主播"})),
+            parse_message(
+                &json!({"type":"system","code":"ROOM_ONLINE","message":"go","live_name":"主播"})
+            ),
             Parsed::System {
                 code: "ROOM_ONLINE".into(),
                 message: "go".into(),
@@ -317,7 +332,10 @@ mod tests {
 
     #[test]
     fn url_and_status_helpers() {
-        assert_eq!(ws_url("ws://127.0.0.1:1089/", "42"), "ws://127.0.0.1:1089/ws/42");
+        assert_eq!(
+            ws_url("ws://127.0.0.1:1089/", "42"),
+            "ws://127.0.0.1:1089/ws/42"
+        );
         assert_eq!(http_base("ws://127.0.0.1:1089"), "http://127.0.0.1:1089");
         assert_eq!(http_base("wss://h:443/x"), "https://h:443/x");
         let (live, name) = parse_status(&json!({"data":{"is_live":true,"live_name":"主播"}}));

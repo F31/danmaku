@@ -14,13 +14,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub const FALLBACK_CLIENT_VERSION: &str = "2.20241010.00.00";
-const CUR_MAP: [(&str, f64); 5] = [
-    ("$", 7.1),
-    ("€", 7.8),
-    ("£", 9.0),
-    ("¥", 1.0),
-    ("￥", 1.0),
-];
+const CUR_MAP: [(&str, f64); 5] = [("$", 7.1), ("€", 7.8), ("£", 9.0), ("¥", 1.0), ("￥", 1.0)];
 
 macro_rules! regex_once {
     ($name:ident, $pat:expr) => {
@@ -33,7 +27,10 @@ macro_rules! regex_once {
 
 regex_once!(id_exact, r"^[A-Za-z0-9_-]{11}$");
 regex_once!(uc_exact, r"^UC[A-Za-z0-9_-]{22}$");
-regex_once!(video_path, r"/(?:live|embed|shorts|video)/([A-Za-z0-9_-]{11})");
+regex_once!(
+    video_path,
+    r"/(?:live|embed|shorts|video)/([A-Za-z0-9_-]{11})"
+);
 regex_once!(live_path, r"/(?:live|embed|shorts)/[A-Za-z0-9_-]{11}");
 regex_once!(any_id, r"[A-Za-z0-9_-]{11}");
 regex_once!(num_in_text, r"([0-9]+(?:[.,][0-9]+)?)");
@@ -45,7 +42,10 @@ regex_once!(
     yt_initial_double,
     r#"(?s)window\["ytInitialData"\]\s*=\s*(\{.+?\});</script>"#
 );
-regex_once!(yt_initial_bare, r"(?s)ytInitialData\s*=\s*(\{.+?\});</script>");
+regex_once!(
+    yt_initial_bare,
+    r"(?s)ytInitialData\s*=\s*(\{.+?\});</script>"
+);
 regex_once!(innertube_key, r#""INNERTUBE_API_KEY":"([^"]+)""#);
 regex_once!(innertube_cv, r#""INNERTUBE_CLIENT_VERSION":"([^"]+)""#);
 regex_once!(watch_v, r"watch\?v=([A-Za-z0-9_-]{11})");
@@ -123,7 +123,10 @@ pub fn is_video_like(s: &str) -> bool {
 
 /// `video_id_of`: normalize any YouTube link / id to an 11-char videoId.
 pub fn video_id_of(target: &str) -> String {
-    let s = target.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+    let s = target
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_string();
     if s.is_empty() {
         return String::new();
     }
@@ -135,7 +138,7 @@ pub fn video_id_of(target: &str) -> String {
     } else {
         format!("https://{s}")
     };
-    let after_scheme = url.splitn(2, "://").nth(1).unwrap_or(&url);
+    let after_scheme = url.split_once("://").map(|x| x.1).unwrap_or(&url);
     let (host, rest) = match after_scheme.find('/') {
         Some(i) => (&after_scheme[..i], &after_scheme[i..]),
         None => (after_scheme, ""),
@@ -220,7 +223,10 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             if name.is_empty() || text.is_empty() {
                 vec![]
             } else {
-                vec![Event::Chat { nick: name, content: text }]
+                vec![Event::Chat {
+                    nick: name,
+                    content: text,
+                }]
             }
         }
         "liveChatPaidMessageRenderer" | "liveChatPaidStickerRenderer" => {
@@ -270,9 +276,16 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             if name.is_empty() {
                 return vec![];
             }
-            let mut out = vec![Event::Subscribe { nick: name.clone(), item, num: 1 }];
+            let mut out = vec![Event::Subscribe {
+                nick: name.clone(),
+                item,
+                num: 1,
+            }];
             if !text.is_empty() {
-                out.push(Event::Chat { nick: name, content: text });
+                out.push(Event::Chat {
+                    nick: name,
+                    content: text,
+                });
             }
             out
         }
@@ -307,7 +320,11 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             if name.is_empty() {
                 vec![]
             } else {
-                vec![Event::Subscribe { nick: name, item: "收到会员".into(), num: 1 }]
+                vec![Event::Subscribe {
+                    nick: name,
+                    item: "收到会员".into(),
+                    num: 1,
+                }]
             }
         }
         _ => vec![],
@@ -371,7 +388,11 @@ pub fn seed_continuation(lcr: &Value) -> Option<String> {
             "invalidationContinuationData",
             "timedContinuationData",
         ] {
-            if let Some(cont) = c.get(key).and_then(|d| d.get("continuation")).and_then(|v| v.as_str()) {
+            if let Some(cont) = c
+                .get(key)
+                .and_then(|d| d.get("continuation"))
+                .and_then(|v| v.as_str())
+            {
                 return Some(cont.to_string());
             }
         }
@@ -385,14 +406,15 @@ pub fn extract_seed_fields(html: &str) -> Result<(String, String, String), Strin
         .captures(html)
         .or_else(|| yt_initial_bare().captures(html))
         .ok_or_else(|| "chat 页里没找到 ytInitialData".to_string())?;
-    let data: Value = serde_json::from_str(&cap[1])
-        .map_err(|e| format!("ytInitialData 解析失败: {e}"))?;
+    let data: Value =
+        serde_json::from_str(&cap[1]).map_err(|e| format!("ytInitialData 解析失败: {e}"))?;
     if html.contains("Chat is disabled for this live stream") {
         return Err("这场直播的聊天室是关闭的(Chat is disabled)".into());
     }
     let lcr = find_livechat(&data)
         .ok_or_else(|| "没挖到 liveChatRenderer(直播未开始/已结束/需登录)".to_string())?;
-    let cont = seed_continuation(&lcr).ok_or_else(|| "liveChatRenderer 里没有 continuation".to_string())?;
+    let cont = seed_continuation(&lcr)
+        .ok_or_else(|| "liveChatRenderer 里没有 continuation".to_string())?;
     let key = innertube_key()
         .captures(html)
         .map(|c| c[1].to_string())
@@ -476,7 +498,10 @@ mod tests {
             runs_text(Some(&json!({"runs":[{"text":"a"},{"text":"b"}]}))),
             "ab"
         );
-        assert_eq!(runs_text(Some(&json!({"simpleText": null, "runs":[{"text":"x"}]}))), "x");
+        assert_eq!(
+            runs_text(Some(&json!({"simpleText": null, "runs":[{"text":"x"}]}))),
+            "x"
+        );
         assert_eq!(runs_text(None), "");
     }
 
@@ -497,7 +522,10 @@ mod tests {
             video_id_of("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1"),
             "dQw4w9WgXcQ"
         );
-        assert_eq!(video_id_of("https://youtu.be/dQw4w9WgXcQ?t=2"), "dQw4w9WgXcQ");
+        assert_eq!(
+            video_id_of("https://youtu.be/dQw4w9WgXcQ?t=2"),
+            "dQw4w9WgXcQ"
+        );
         assert_eq!(
             video_id_of("https://www.youtube.com/live/dQw4w9WgXcQ"),
             "dQw4w9WgXcQ"
@@ -528,7 +556,10 @@ mod tests {
         let ev = dispatch("liveChatTextMessageRenderer", &p, &mut d, 0.0);
         assert_eq!(
             ev,
-            vec![Event::Chat { nick: "Ann".into(), content: "hello".into() }]
+            vec![Event::Chat {
+                nick: "Ann".into(),
+                content: "hello".into()
+            }]
         );
         assert!(dispatch("liveChatTextMessageRenderer", &p, &mut d, 1.0).is_empty());
         // empty text dropped
@@ -547,7 +578,13 @@ mod tests {
         });
         let ev = dispatch("liveChatPaidMessageRenderer", &p, &mut d, 0.0);
         match &ev[0] {
-            Event::Gift { item, num, price_yuan, content, .. } => {
+            Event::Gift {
+                item,
+                num,
+                price_yuan,
+                content,
+                ..
+            } => {
                 assert_eq!(item, "SuperChat $5.00");
                 assert_eq!(*num, 1);
                 assert_eq!(*price_yuan, Some(35.5));
@@ -571,9 +608,19 @@ mod tests {
         assert_eq!(ev.len(), 2);
         assert_eq!(
             ev[0],
-            Event::Subscribe { nick: "Cy".into(), item: "会员里程碑".into(), num: 1 }
+            Event::Subscribe {
+                nick: "Cy".into(),
+                item: "会员里程碑".into(),
+                num: 1
+            }
         );
-        assert_eq!(ev[1], Event::Chat { nick: "Cy".into(), content: "hi".into() });
+        assert_eq!(
+            ev[1],
+            Event::Chat {
+                nick: "Cy".into(),
+                content: "hi".into()
+            }
+        );
     }
 
     #[test]
@@ -599,8 +646,17 @@ mod tests {
         }
         let r = json!({"id":"r1","authorName":{"simpleText":"Eve"}});
         assert_eq!(
-            dispatch("liveChatSponsorshipsGiftRedemptionAnnouncementRenderer", &r, &mut d, 0.0),
-            vec![Event::Subscribe { nick: "Eve".into(), item: "收到会员".into(), num: 1 }]
+            dispatch(
+                "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer",
+                &r,
+                &mut d,
+                0.0
+            ),
+            vec![Event::Subscribe {
+                nick: "Eve".into(),
+                item: "收到会员".into(),
+                num: 1
+            }]
         );
     }
 
@@ -635,7 +691,10 @@ mod tests {
     fn seed_fields_and_wait() {
         let html = r#"<script>window["ytInitialData"] = {"a":{"liveChatRenderer":{"continuations":[{"reloadContinuationData":{"continuation":"TOK"}}]}}};</script><script>var x={"INNERTUBE_API_KEY":"KEY","INNERTUBE_CLIENT_VERSION":"CV"}</script>"#;
         let (cont, key, cv) = extract_seed_fields(html).unwrap();
-        assert_eq!((cont.as_str(), key.as_str(), cv.as_str()), ("TOK", "KEY", "CV"));
+        assert_eq!(
+            (cont.as_str(), key.as_str(), cv.as_str()),
+            ("TOK", "KEY", "CV")
+        );
         assert!(extract_seed_fields("<html>nothing</html>").is_err());
         assert_eq!(poll_wait_secs(0, 3000), 3.0);
         assert_eq!(poll_wait_secs(0, 500), 1.0);

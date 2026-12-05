@@ -103,7 +103,13 @@ impl WechatClient {
         self.seq = 0;
         let page_url = page.get("url").and_then(|v| v.as_str()).unwrap_or("");
         let short: String = page_url.chars().take(60).collect();
-        self.log(&format!("中控台已挂载 · {short}"), false, false, false, false);
+        self.log(
+            &format!("中控台已挂载 · {short}"),
+            false,
+            false,
+            false,
+            false,
+        );
         true
     }
 
@@ -114,9 +120,7 @@ impl WechatClient {
     }
 
     fn eval(&mut self, js: &str, timeout: Duration) -> Option<String> {
-        if self.ws.is_none() {
-            return None;
-        }
+        self.ws.as_ref()?;
         self.seq += 1;
         let mid = self.seq;
         let req = eval_request(mid, js);
@@ -226,7 +230,13 @@ impl WechatClient {
             self.miss = 0;
             let js = format!("location.href='{CONSOLE_URL}'; 'nav'");
             if self.eval(&js, Duration::from_secs(5)).is_some() {
-                self.log("已自动跳转到直播中控台, 等待页面加载…", false, false, false, false);
+                self.log(
+                    "已自动跳转到直播中控台, 等待页面加载…",
+                    false,
+                    false,
+                    false,
+                    false,
+                );
                 self.wait_or_stop(9.0);
             }
         } else if self.miss == 3 && self.debug {

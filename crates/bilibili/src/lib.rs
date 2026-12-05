@@ -22,8 +22,8 @@ pub const HEADER_LEN: usize = 16;
 
 const MIXIN_KEY_ENC_TAB: [usize; 64] = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29,
-    28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22,
-    25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+    28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25,
+    54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
 ];
 
 pub fn guard_name(level: i64) -> Option<&'static str> {
@@ -201,7 +201,7 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn rstrip_stars(s: &str) -> String {
-    s.trim_end_matches(|c| c == '*' || c == '＊').to_string()
+    s.trim_end_matches(['*', '＊']).to_string()
 }
 
 /// `_parse_gift_v2`: sender nick from field 2.
@@ -278,13 +278,7 @@ pub fn frame_header(b: &[u8]) -> Option<(u32, u16, u16, u32, u32)> {
     }
     let u16at = |o: usize| u16::from_be_bytes([b[o], b[o + 1]]);
     let u32at = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-    Some((
-        u32at(0),
-        u16at(4),
-        u16at(6),
-        u32at(8),
-        u32at(12),
-    ))
+    Some((u32at(0), u16at(4), u16at(6), u32at(8), u32at(12)))
 }
 
 /// `_decode_messages`: op=5 payload → `[(cmd, full message json), ...]`.
@@ -334,7 +328,11 @@ pub fn decode_messages(payload: &[u8], protover: u16) -> Vec<(String, Value)> {
                 }
             }
             Value::Object(_) => {
-                let cmd = j.get("cmd").and_then(|c| c.as_str()).unwrap_or("").to_string();
+                let cmd = j
+                    .get("cmd")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 out.push((cmd, j));
             }
             _ => {}
@@ -399,7 +397,7 @@ fn as_f64(v: Option<&Value>, default: f64) -> f64 {
     }
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> Value {
+fn nested(data: &Value, key: &str) -> Value {
     data.get(key).cloned().unwrap_or(Value::Null)
 }
 
@@ -420,7 +418,10 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
             .map(|v| jstr(Some(v)))
             .unwrap_or_default();
         if !text.is_empty() || !nick.is_empty() {
-            out.push(Event::Chat { nick, content: text });
+            out.push(Event::Chat {
+                nick,
+                content: text,
+            });
         }
     } else if cmd == "INTERACT_WORD" {
         let d = nested(data, "data");
@@ -436,11 +437,7 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
         let nick = jstr(d.get("uname"));
         if !nick.is_empty() {
             let lc = d.get("like_count");
-            let count = if truthy(lc) {
-                as_i64(lc, 1)
-            } else {
-                1
-            };
+            let count = if truthy(lc) { as_i64(lc, 1) } else { 1 };
             out.push(Event::Like { nick, count });
         }
     } else if cmd == "SEND_GIFT" || cmd == "COMBO_SEND" {
@@ -586,13 +583,15 @@ impl GiftAggregator {
         let combo_num = {
             let a = d.get("combo_num");
             let b = d.get("batch_combo_num");
-            let v = if truthy(a) { as_f64(a, 0.0) } else { as_f64(b, 0.0) };
+            let v = if truthy(a) {
+                as_f64(a, 0.0)
+            } else {
+                as_f64(b, 0.0)
+            };
             v as i64
         };
         let total = num.max(combo_num);
-        let combo = truthy(d.get("combo_send"))
-            || truthy(d.get("batch_combo_id"))
-            || combo_num > 1;
+        let combo = truthy(d.get("combo_send")) || truthy(d.get("batch_combo_id")) || combo_num > 1;
         let price_zi = as_f64(d.get("price"), 0.0);
         let key = format!("{uid}|{gid}");
         match self.map.get_mut(&key) {
@@ -672,7 +671,7 @@ mod tests {
         v
     }
     fn pb_varint(field: u64, n: u64) -> Vec<u8> {
-        let mut v = vec![((field << 3) | 0) as u8];
+        let mut v = vec![(field << 3) as u8];
         let mut n = n;
         loop {
             let mut b = (n & 0x7f) as u8;
@@ -704,7 +703,10 @@ mod tests {
         assert_eq!(signed[2], ("wts".to_string(), "1700000000".to_string()));
         assert_eq!(
             signed[3],
-            ("w_rid".to_string(), "f115e7e37d509eefc9fd5e4808116e87".to_string())
+            (
+                "w_rid".to_string(),
+                "f115e7e37d509eefc9fd5e4808116e87".to_string()
+            )
         );
         assert_eq!(
             gen_web_ticket_sign(1700000000),
@@ -740,7 +742,10 @@ mod tests {
 
         let outer = pack(OP_MESSAGE, &compressed, 2, 1);
         let (total, hl, pv, op, _seq) = frame_header(&outer).unwrap();
-        assert_eq!((total as usize, hl as usize, pv, op), (outer.len(), 16, 2, OP_MESSAGE));
+        assert_eq!(
+            (total as usize, hl as usize, pv, op),
+            (outer.len(), 16, 2, OP_MESSAGE)
+        );
 
         let decoded = decode_messages(&compressed, 2);
         assert_eq!(decoded.len(), 1);
@@ -754,19 +759,33 @@ mod tests {
         let chat = json!({"cmd":"DANMU_MSG","info":[0,"hi",[0,"Ann"]]});
         assert_eq!(
             dispatch_command("DANMU_MSG", &chat, 1),
-            vec![Event::Chat { nick: "Ann".into(), content: "hi".into() }]
+            vec![Event::Chat {
+                nick: "Ann".into(),
+                content: "hi".into()
+            }]
         );
         let guard = json!({"cmd":"GUARD_BUY","data":{"uname":"A","guard_level":3,"num":1}});
         assert_eq!(
             dispatch_command("GUARD_BUY", &guard, 1),
-            vec![Event::Subscribe { nick: "A".into(), item: "舰长".into(), num: 1 }]
+            vec![Event::Subscribe {
+                nick: "A".into(),
+                item: "舰长".into(),
+                num: 1
+            }]
         );
         let sc = json!({"cmd":"SUPER_CHAT_MESSAGE","data":{"user_info":{"uname":"S"},"message":"yo","price":30}});
         assert_eq!(
             dispatch_command("SUPER_CHAT_MESSAGE", &sc, 1),
-            vec![Event::SuperChat { nick: "S".into(), content: "yo".into(), price: 30.0 }]
+            vec![Event::SuperChat {
+                nick: "S".into(),
+                content: "yo".into(),
+                price: 30.0
+            }]
         );
-        assert_eq!(dispatch_command("PREPARING", &json!({}), 1), vec![Event::EndLive]);
+        assert_eq!(
+            dispatch_command("PREPARING", &json!({}), 1),
+            vec![Event::EndLive]
+        );
         // INTERACT_WORD_V2 from another room is dropped
         let mut interact = pb_len(2, "X".as_bytes());
         interact.extend(pb_varint(5, 1));
@@ -786,7 +805,13 @@ mod tests {
         let d = json!({"uid":1,"uname":"A","giftName":"花","giftId":9,"num":2,"price":500});
         let ev = agg.feed(&d, 100.0);
         match &ev[0] {
-            Event::Gift { nick, item, num, price_yuan, .. } => {
+            Event::Gift {
+                nick,
+                item,
+                num,
+                price_yuan,
+                ..
+            } => {
                 assert_eq!(nick, "A");
                 assert_eq!(item, "花");
                 assert_eq!(*num, 2);
@@ -800,7 +825,9 @@ mod tests {
         assert!(agg.flush_expired(200.5, 1.5).is_empty());
         let flushed = agg.flush_expired(202.0, 1.5);
         match &flushed[0] {
-            Event::Gift { num, price_yuan, .. } => {
+            Event::Gift {
+                num, price_yuan, ..
+            } => {
                 assert_eq!(*num, 5);
                 assert_eq!(*price_yuan, Some(2.5)); // 500*5/1000
             }

@@ -324,7 +324,10 @@ impl YouTubeClient {
                 .timeout(Duration::from_secs(20))
                 .header("Content-Type", "application/json")
                 .header("Origin", "https://www.youtube.com")
-                .header("Referer", format!("https://www.youtube.com/watch?v={video_id}"))
+                .header(
+                    "Referer",
+                    format!("https://www.youtube.com/watch?v={video_id}"),
+                )
                 .send();
             let r = match r {
                 Ok(r) => r,
@@ -373,14 +376,15 @@ impl YouTubeClient {
                 .and_then(|c| c.get("liveChatContinuation"))
                 .cloned()
                 .filter(Value::is_object);
-            let lc = if lc.is_none() {
-                if let Some(actions) = j.get("actions") {
-                    json!({"actions": actions, "continuations": j.get("continuations").cloned().unwrap_or(json!([]))})
-                } else {
-                    Value::Null
+            let lc = match lc {
+                Some(v) => v,
+                None => {
+                    if let Some(actions) = j.get("actions") {
+                        json!({"actions": actions, "continuations": j.get("continuations").cloned().unwrap_or(json!([]))})
+                    } else {
+                        Value::Null
+                    }
                 }
-            } else {
-                lc.unwrap()
             };
             if let Some(actions) = lc.get("actions").and_then(|a| a.as_array()) {
                 for a in actions {
@@ -418,7 +422,7 @@ impl YouTubeClient {
             None => return,
         };
         let now = now_secs();
-        for (kind, p) in obj {
+        if let Some((kind, p)) = obj.iter().next() {
             if p.is_object() {
                 for ev in dispatch(kind, p, dedupe, now) {
                     sink(EventData {
@@ -427,7 +431,6 @@ impl YouTubeClient {
                     });
                 }
             }
-            break;
         }
     }
 }

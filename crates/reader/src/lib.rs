@@ -221,7 +221,12 @@ impl Policy {
         if !nick.is_empty() && self.read.block_users.iter().any(|u| u == nick) {
             return true;
         }
-        let words: Vec<&String> = self.read.block_words.iter().filter(|w| !w.is_empty()).collect();
+        let words: Vec<&String> = self
+            .read
+            .block_words
+            .iter()
+            .filter(|w| !w.is_empty())
+            .collect();
         if !words.is_empty() && !content.is_empty() {
             let low = content.to_lowercase();
             if words.iter().any(|w| low.contains(&w.to_lowercase())) {
@@ -231,7 +236,14 @@ impl Policy {
         false
     }
 
-    fn tpl(&mut self, kind: &str, subs: &[(&str, String)], fallback: &str, pool: Option<Value>, who: &str) -> String {
+    fn tpl(
+        &mut self,
+        kind: &str,
+        subs: &[(&str, String)],
+        fallback: &str,
+        pool: Option<Value>,
+        who: &str,
+    ) -> String {
         let raw = pool.unwrap_or_else(|| self.template(kind));
         let mut text = self.picker.pick(kind, &raw, who);
         if text.is_empty() {
@@ -285,7 +297,12 @@ impl Policy {
         }
     }
 
-    pub fn gift_value(&self, platform: Platform, diamond: Option<i64>, price_yuan: Option<f64>) -> i64 {
+    pub fn gift_value(
+        &self,
+        platform: Platform,
+        diamond: Option<i64>,
+        price_yuan: Option<f64>,
+    ) -> i64 {
         if platform == Platform::Douyin {
             diamond.unwrap_or(0).max(0)
         } else {
@@ -316,8 +333,7 @@ impl Policy {
         } else {
             String::new()
         };
-        let mut big =
-            self.read.gift_big_on_combo && num >= 2;
+        let mut big = self.read.gift_big_on_combo && num >= 2;
         let need = self.read.gift_big_min_diamond;
         if need > 0 && value >= need {
             big = true;
@@ -382,6 +398,7 @@ impl Policy {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_gift(
         &mut self,
         platform: Platform,
@@ -447,7 +464,12 @@ impl Policy {
                 if nick.is_empty() || content.is_empty() {
                     return Vec::new();
                 }
-                let drops: Vec<&String> = self.read.drop_words.iter().filter(|w| !w.is_empty()).collect();
+                let drops: Vec<&String> = self
+                    .read
+                    .drop_words
+                    .iter()
+                    .filter(|w| !w.is_empty())
+                    .collect();
                 if drops.iter().any(|w| content.contains(w.as_str())) {
                     return Vec::new();
                 }
@@ -461,7 +483,11 @@ impl Policy {
                 let speak_nick = self.speak_nick(nick);
                 let raw = self.template("comment");
                 let picked = self.picker.pick("comment", &raw, "");
-                let tpl = if picked.is_empty() { "{content}".to_string() } else { picked };
+                let tpl = if picked.is_empty() {
+                    "{content}".to_string()
+                } else {
+                    picked
+                };
                 let text = if !speak_nick.is_empty() {
                     let mut t = tpl
                         .replace("{nick}", &speak_nick)
@@ -507,7 +533,10 @@ impl Policy {
                 now,
             ),
             Event::EnterRoom { nick } => {
-                if !self.read.joins || nick.is_empty() || !self.dedupe.should_read(&format!("join|{plat}|{nick}"), now) {
+                if !self.read.joins
+                    || nick.is_empty()
+                    || !self.dedupe.should_read(&format!("join|{plat}|{nick}"), now)
+                {
                     return Vec::new();
                 }
                 let text = self.tpl(
@@ -520,7 +549,12 @@ impl Policy {
                 vec![self.speak(&text, "join", "low", Value::Null)]
             }
             Event::Follow { nick } => {
-                if !self.read.follows || nick.is_empty() || !self.dedupe.should_read(&format!("follow|{plat}|{nick}"), now) {
+                if !self.read.follows
+                    || nick.is_empty()
+                    || !self
+                        .dedupe
+                        .should_read(&format!("follow|{plat}|{nick}"), now)
+                {
                     return Vec::new();
                 }
                 let text = self.tpl(
@@ -533,13 +567,19 @@ impl Policy {
                 vec![self.speak(&text, "follow", "high", Value::Null)]
             }
             Event::Like { nick, count } => {
-                if !self.read.likes || nick.is_empty() || !self.dedupe.should_read(&format!("like|{plat}|{nick}"), now) {
+                if !self.read.likes
+                    || nick.is_empty()
+                    || !self.dedupe.should_read(&format!("like|{plat}|{nick}"), now)
+                {
                     return Vec::new();
                 }
                 let cnt = (*count).max(1);
                 let text = self.tpl(
                     "like",
-                    &[("nick", self.speak_nick(nick)), ("count", format!(" x{cnt}"))],
+                    &[
+                        ("nick", self.speak_nick(nick)),
+                        ("count", format!(" x{cnt}")),
+                    ],
                     "感谢 {nick} 的点赞",
                     None,
                     "",
@@ -551,7 +591,10 @@ impl Policy {
                     return Vec::new();
                 }
                 let num = (*num).max(1);
-                if !self.dedupe.should_read(&format!("guard|{plat}|{nick}|{item}|{num}"), now) {
+                if !self
+                    .dedupe
+                    .should_read(&format!("guard|{plat}|{nick}|{item}|{num}"), now)
+                {
                     return Vec::new();
                 }
                 let item = if item.is_empty() { "大航海" } else { item };
@@ -626,8 +669,12 @@ impl DhThrottle {
             e.2 = tag.to_string();
             e.3 = extra;
         } else {
-            self.pen
-                .push((platform.to_string(), text.to_string(), tag.to_string(), extra));
+            self.pen.push((
+                platform.to_string(),
+                text.to_string(),
+                tag.to_string(),
+                extra,
+            ));
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -650,7 +697,15 @@ impl DhThrottle {
 mod tests {
     use super::*;
 
-    fn gift(nick: &str, item: &str, num: i64, diamond: Option<i64>, price: Option<f64>, gid: Option<&str>, end: i64) -> Event {
+    fn gift(
+        nick: &str,
+        item: &str,
+        num: i64,
+        diamond: Option<i64>,
+        price: Option<f64>,
+        gid: Option<&str>,
+        end: i64,
+    ) -> Event {
         Event::Gift {
             nick: nick.into(),
             item: item.into(),
@@ -666,7 +721,14 @@ mod tests {
     #[test]
     fn chat_basic_and_announce_nick() {
         let mut p = Policy::new(ReadCfg::default(), false);
-        let a = p.handle(Platform::Douyin, &Event::Chat { nick: "阿糖不甜".into(), content: "你好".into() }, 0.0);
+        let a = p.handle(
+            Platform::Douyin,
+            &Event::Chat {
+                nick: "阿糖不甜".into(),
+                content: "你好".into(),
+            },
+            0.0,
+        );
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].text, "你好"); // default comment template is {content}
         assert_eq!(a[0].tag, "comment|抖音");
@@ -674,10 +736,19 @@ mod tests {
         assert_eq!(a[0].extra["content"], "你好");
         assert_eq!(a[0].extra["nick"], "阿糖");
 
-        let mut rc = ReadCfg::default();
-        rc.announce_nick = true;
+        let rc = ReadCfg {
+            announce_nick: true,
+            ..ReadCfg::default()
+        };
         let mut p = Policy::new(rc, false);
-        let a = p.handle(Platform::Douyin, &Event::Chat { nick: "阿糖不甜".into(), content: "你好".into() }, 0.0);
+        let a = p.handle(
+            Platform::Douyin,
+            &Event::Chat {
+                nick: "阿糖不甜".into(),
+                content: "你好".into(),
+            },
+            0.0,
+        );
         assert_eq!(a[0].text, "阿糖说你好");
     }
 
@@ -685,15 +756,38 @@ mod tests {
     fn filters_and_dedupe() {
         let mut p = Policy::new(ReadCfg::default(), false);
         // drop word
-        assert!(p.handle(Platform::Douyin, &Event::Chat { nick: "A".into(), content: "我来倒立".into() }, 0.0).is_empty());
+        assert!(p
+            .handle(
+                Platform::Douyin,
+                &Event::Chat {
+                    nick: "A".into(),
+                    content: "我来倒立".into()
+                },
+                0.0
+            )
+            .is_empty());
         // block word (case-insensitive)
-        let mut rc = ReadCfg::default();
-        rc.block_words = vec!["广告".into()];
+        let rc = ReadCfg {
+            block_words: vec!["广告".into()],
+            ..ReadCfg::default()
+        };
         let mut p = Policy::new(rc, false);
-        assert!(p.handle(Platform::Bilibili, &Event::Chat { nick: "A".into(), content: "这是广告".into() }, 0.0).is_empty());
+        assert!(p
+            .handle(
+                Platform::Bilibili,
+                &Event::Chat {
+                    nick: "A".into(),
+                    content: "这是广告".into()
+                },
+                0.0
+            )
+            .is_empty());
         // dedupe within window
         let mut p = Policy::new(ReadCfg::default(), false);
-        let ev = Event::Chat { nick: "A".into(), content: "hi".into() };
+        let ev = Event::Chat {
+            nick: "A".into(),
+            content: "hi".into(),
+        };
         assert_eq!(p.handle(Platform::Douyin, &ev, 1.0).len(), 1);
         assert!(p.handle(Platform::Douyin, &ev, 2.0).is_empty());
         assert_eq!(p.handle(Platform::Douyin, &ev, 20.0).len(), 1);
@@ -703,8 +797,19 @@ mod tests {
     fn vip_after_gift_priority() {
         let mut p = Policy::new(ReadCfg::default(), false);
         // gift registers VIP (default threshold 0)
-        let _ = p.handle(Platform::Douyin, &gift("VIP", "花", 1, Some(5), None, None, 1), 0.0);
-        let a = p.handle(Platform::Douyin, &Event::Chat { nick: "VIP".into(), content: "hi".into() }, 1.0);
+        let _ = p.handle(
+            Platform::Douyin,
+            &gift("VIP", "花", 1, Some(5), None, None, 1),
+            0.0,
+        );
+        let a = p.handle(
+            Platform::Douyin,
+            &Event::Chat {
+                nick: "VIP".into(),
+                content: "hi".into(),
+            },
+            1.0,
+        );
         assert_eq!(a[0].priority, "vip");
         assert_eq!(a[0].tag, "vip|comment|抖音");
     }
@@ -726,9 +831,25 @@ mod tests {
     fn douyin_combo_aggregates_until_repeat_end() {
         let mut p = Policy::new(ReadCfg::default(), false);
         let gid = Some("G1");
-        assert!(p.handle(Platform::Douyin, &gift("A", "花", 1, Some(5), None, gid, 0), 0.0).is_empty());
-        assert!(p.handle(Platform::Douyin, &gift("A", "花", 3, Some(5), None, gid, 0), 0.1).is_empty());
-        let out = p.handle(Platform::Douyin, &gift("A", "花", 2, Some(5), None, gid, 1), 0.2);
+        assert!(p
+            .handle(
+                Platform::Douyin,
+                &gift("A", "花", 1, Some(5), None, gid, 0),
+                0.0
+            )
+            .is_empty());
+        assert!(p
+            .handle(
+                Platform::Douyin,
+                &gift("A", "花", 3, Some(5), None, gid, 0),
+                0.1
+            )
+            .is_empty());
+        let out = p.handle(
+            Platform::Douyin,
+            &gift("A", "花", 2, Some(5), None, gid, 1),
+            0.2,
+        );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].extra["gift_num"], 3); // max count
     }
@@ -736,7 +857,13 @@ mod tests {
     #[test]
     fn douyin_combo_flush_on_timer() {
         let mut p = Policy::new(ReadCfg::default(), false);
-        assert!(p.handle(Platform::Douyin, &gift("A", "花", 2, Some(5), None, Some("G"), 0), 0.0).is_empty());
+        assert!(p
+            .handle(
+                Platform::Douyin,
+                &gift("A", "花", 2, Some(5), None, Some("G"), 0),
+                0.0
+            )
+            .is_empty());
         assert!(p.flush_douyin(1.0).is_empty()); // combo_wait 1.8 default
         assert_eq!(p.flush_douyin(2.0).len(), 1);
     }

@@ -64,7 +64,12 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(cfg: Config, worker: Option<Arc<Worker>>, stop: Arc<AtomicBool>, print_only: bool) -> Self {
+    fn new(
+        cfg: Config,
+        worker: Option<Arc<Worker>>,
+        stop: Arc<AtomicBool>,
+        print_only: bool,
+    ) -> Self {
         let policy = Policy::new(cfg.read.clone(), cfg.debug);
         let interval = (cfg.tts.dh_min_interval_ms as f64 / 1000.0).max(0.0);
         let dh = DhThrottle::new(interval);
@@ -98,9 +103,8 @@ impl Shared {
         };
         for a in actions {
             if output == "dh" || output == "both" {
-                let direct = a.priority == "vip"
-                    || !a.tag.starts_with("comment")
-                    || interval <= 0.0;
+                let direct =
+                    a.priority == "vip" || !a.tag.starts_with("comment") || interval <= 0.0;
                 if direct {
                     self.dh_say(&a.text, &a.priority, &a.extra, &dh_url);
                 } else {
@@ -231,17 +235,26 @@ fn describe_event(ev: &Event) -> (String, String) {
             } else {
                 String::new()
             };
-            ("Gift".to_string(), format!("{nick} 送出 {item} x{num}{value}"))
+            (
+                "Gift".to_string(),
+                format!("{nick} 送出 {item} x{num}{value}"),
+            )
         }
         Event::EnterRoom { nick } => ("EnterRoom".to_string(), format!("{nick} 进入直播间")),
         Event::Follow { nick } => ("Follow".to_string(), format!("{nick} 关注")),
         Event::Like { nick, count } => ("Like".to_string(), format!("{nick} 点赞 x{count}")),
-        Event::Subscribe { nick, item, num } => {
-            ("Subscribe".to_string(), format!("{nick} 开通 {item} x{num}"))
-        }
-        Event::SuperChat { nick, content, price } => {
-            ("SuperChat".to_string(), format!("{nick} [¥{price:.1}] {content}"))
-        }
+        Event::Subscribe { nick, item, num } => (
+            "Subscribe".to_string(),
+            format!("{nick} 开通 {item} x{num}"),
+        ),
+        Event::SuperChat {
+            nick,
+            content,
+            price,
+        } => (
+            "SuperChat".to_string(),
+            format!("{nick} [¥{price:.1}] {content}"),
+        ),
         Event::EndLive => ("EndLive".to_string(), "主播下播".to_string()),
     }
 }
@@ -363,7 +376,12 @@ fn main() {
         let _ = w.spawn();
         Some(w)
     };
-    let shared = Arc::new(Shared::new(cfg.clone(), worker, stop.clone(), args.print_only));
+    let shared = Arc::new(Shared::new(
+        cfg.clone(),
+        worker,
+        stop.clone(),
+        args.print_only,
+    ));
 
     let mut started = 0;
     if cfg.douyin.enabled && !cfg.douyin.room_id.trim().is_empty() {
@@ -416,7 +434,11 @@ fn main() {
     }
 
     if started == 0 {
-        plain("[error] 没有启用的平台(检查 config.json 的 enabled/room_id)", YELLOW, "\n");
+        plain(
+            "[error] 没有启用的平台(检查 config.json 的 enabled/room_id)",
+            YELLOW,
+            "\n",
+        );
         return;
     }
 
@@ -492,8 +514,9 @@ mod tests {
                                     header_end = Some(p + 4);
                                     let head = String::from_utf8_lossy(&buf[..p]);
                                     for line in head.lines() {
-                                        if let Some(v) =
-                                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                                        if let Some(v) = line
+                                            .to_ascii_lowercase()
+                                            .strip_prefix("content-length:")
                                         {
                                             body_len = v.trim().parse().unwrap_or(0);
                                             break;
@@ -512,8 +535,7 @@ mod tests {
                 }
                 let he = header_end.unwrap_or(buf.len());
                 let end = (he + body_len).min(buf.len());
-                let v: Value =
-                    serde_json::from_slice(&buf[he..end]).unwrap_or(Value::Null);
+                let v: Value = serde_json::from_slice(&buf[he..end]).unwrap_or(Value::Null);
                 bodies.push(v);
                 let resp = b"{\"queued\":true,\"depth\":1}";
                 let _ = s.write_all(
@@ -554,7 +576,10 @@ mod tests {
         let s = shared(cfg_dh(&url, 0, true));
         s.dispatch(
             Platform::Douyin,
-            &Event::Chat { nick: "阿糖不甜".into(), content: "你好".into() },
+            &Event::Chat {
+                nick: "阿糖不甜".into(),
+                content: "你好".into(),
+            },
         );
         let bodies = srv.join().unwrap();
         let b = &bodies[0];
@@ -572,7 +597,10 @@ mod tests {
         let s = shared(cfg_dh(&url, 0, false));
         s.dispatch(
             Platform::Douyin,
-            &Event::Chat { nick: "A".into(), content: "hi".into() },
+            &Event::Chat {
+                nick: "A".into(),
+                content: "hi".into(),
+            },
         );
         let bodies = srv.join().unwrap();
         assert_eq!(bodies[0]["answer_only"], true);
@@ -608,9 +636,21 @@ mod tests {
     fn dh_throttle_sends_one_then_waits() {
         let (url, srv) = mock_dh(2);
         let s = shared(cfg_dh(&url, 1000, true));
-        s.dispatch(Platform::Douyin, &Event::Chat { nick: "A".into(), content: "one".into() });
+        s.dispatch(
+            Platform::Douyin,
+            &Event::Chat {
+                nick: "A".into(),
+                content: "one".into(),
+            },
+        );
         s.tick(); // first is immediate (last = -inf)
-        s.dispatch(Platform::Douyin, &Event::Chat { nick: "B".into(), content: "two".into() });
+        s.dispatch(
+            Platform::Douyin,
+            &Event::Chat {
+                nick: "B".into(),
+                content: "two".into(),
+            },
+        );
         s.tick(); // too soon -> nothing
         std::thread::sleep(Duration::from_millis(1100));
         s.tick(); // second allowed

@@ -43,7 +43,10 @@ impl std::error::Error for WsError {}
 
 impl From<std::io::Error> for WsError {
     fn from(e: std::io::Error) -> Self {
-        if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ) {
             WsError::Timeout
         } else {
             WsError::Io(e)
@@ -182,11 +185,12 @@ impl WsClient {
                 Err(e) => last_err = Some(e),
             }
         }
-        let tcp = tcp.ok_or_else(|| {
-            WsError::Io(last_err.unwrap_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, "no address")
-            }))
-        })?;
+        let tcp =
+            tcp.ok_or_else(|| {
+                WsError::Io(last_err.unwrap_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no address")
+                }))
+            })?;
         tcp.set_read_timeout(Some(timeout)).map_err(WsError::Io)?;
         tcp.set_write_timeout(Some(timeout)).map_err(WsError::Io)?;
         let _ = tcp.set_nodelay(true);
@@ -298,10 +302,7 @@ impl WsClient {
 
     /// Receive one complete message (fragments reassembled). Returns `(opcode, payload)`.
     /// Ping is answered with pong and not surfaced; close surfaces as [`WsError::Closed`].
-    pub fn recv_message(
-        &mut self,
-        timeout: Option<Duration>,
-    ) -> Result<(u8, Vec<u8>), WsError> {
+    pub fn recv_message(&mut self, timeout: Option<Duration>) -> Result<(u8, Vec<u8>), WsError> {
         if timeout.is_some() {
             self.set_read_timeout(timeout);
         }
@@ -324,8 +325,16 @@ impl WsClient {
                 a.copy_from_slice(&ext);
                 ln = u64::from_be_bytes(a) as usize;
             }
-            let mask = if masked { Some(self.read_exact(4)?) } else { None };
-            let mut payload = if ln > 0 { self.read_exact(ln)? } else { Vec::new() };
+            let mask = if masked {
+                Some(self.read_exact(4)?)
+            } else {
+                None
+            };
+            let mut payload = if ln > 0 {
+                self.read_exact(ln)?
+            } else {
+                Vec::new()
+            };
             if let Some(mask) = mask {
                 for (i, b) in payload.iter_mut().enumerate() {
                     *b ^= mask[i % 4];
@@ -338,7 +347,10 @@ impl WsClient {
             if opcode == OP_CLOSE {
                 let echo = payload.iter().take(2).copied().collect::<Vec<u8>>();
                 let _ = self.send_frame(OP_CLOSE, &echo);
-                return Err(WsError::Closed(format!("{}: 服务端发送了 CLOSE", self.name)));
+                return Err(WsError::Closed(format!(
+                    "{}: 服务端发送了 CLOSE",
+                    self.name
+                )));
             }
             if opcode == OP_CONT {
                 if final_op.is_none() {
@@ -402,9 +414,15 @@ mod tests {
     #[test]
     fn url_parse() {
         let u = WsUrl::parse("ws://127.0.0.1:1089/ws/42").unwrap();
-        assert_eq!((u.secure, u.host.as_str(), u.port, u.path.as_str()), (false, "127.0.0.1", 1089, "/ws/42"));
+        assert_eq!(
+            (u.secure, u.host.as_str(), u.port, u.path.as_str()),
+            (false, "127.0.0.1", 1089, "/ws/42")
+        );
         let u = WsUrl::parse("wss://broadcastlv.chat.bilibili.com/sub").unwrap();
-        assert_eq!((u.secure, u.host.as_str(), u.port, u.path.as_str()), (true, "broadcastlv.chat.bilibili.com", 443, "/sub"));
+        assert_eq!(
+            (u.secure, u.host.as_str(), u.port, u.path.as_str()),
+            (true, "broadcastlv.chat.bilibili.com", 443, "/sub")
+        );
         let u = WsUrl::parse("ws://[::1]:9000/x").unwrap();
         assert_eq!((u.host.as_str(), u.port), ("::1", 9000));
         assert!(WsUrl::parse("http://x").is_err());

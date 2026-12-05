@@ -108,7 +108,11 @@ impl Worker {
             let _ = self.vip.pop();
             return self.vip.push(item).is_ok();
         }
-        let q = if priority == "high" { &self.high } else { &self.low };
+        let q = if priority == "high" {
+            &self.high
+        } else {
+            &self.low
+        };
         if q.push(item.clone()).is_ok() {
             return true;
         }
@@ -178,7 +182,11 @@ fn bridge_synth(client: &Client, base: &str, text: &str, timeout: u64) -> Result
 }
 
 #[cfg(windows)]
-fn spawn_powershell(exe: &std::path::Path, args: &[String], env: &[(&str, String)]) -> std::io::Result<std::process::ExitStatus> {
+fn spawn_powershell(
+    exe: &std::path::Path,
+    args: &[String],
+    env: &[(&str, String)],
+) -> std::io::Result<std::process::ExitStatus> {
     use std::os::windows::process::CommandExt;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args)
@@ -192,8 +200,15 @@ fn spawn_powershell(exe: &std::path::Path, args: &[String], env: &[(&str, String
 }
 
 #[cfg(not(windows))]
-fn spawn_powershell(_exe: &std::path::Path, _args: &[String], _env: &[(&str, String)]) -> std::io::Result<std::process::ExitStatus> {
-    Err(std::io::Error::new(std::io::ErrorKind::Other, "SAPI is Windows-only"))
+fn spawn_powershell(
+    _exe: &std::path::Path,
+    _args: &[String],
+    _env: &[(&str, String)],
+) -> std::io::Result<std::process::ExitStatus> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Other,
+        "SAPI is Windows-only",
+    ))
 }
 
 fn sapi_synth(cfg: &EngineCfg, text: &str) -> Option<Vec<u8>> {
@@ -235,6 +250,7 @@ fn resolve_engine(provider: &str, bridge_ok: Option<bool>, retry_at: f64) -> &'s
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_loop(
     cfg: EngineCfg,
     high: Arc<BoundedQueue>,

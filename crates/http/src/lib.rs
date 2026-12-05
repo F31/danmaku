@@ -45,8 +45,10 @@ pub fn get_json(url: &str, timeout: Duration) -> Result<Value, String> {
         last.map(|e| e.to_string())
             .unwrap_or_else(|| "no address".into())
     })?;
-    s.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
     let req = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut resp = Vec::new();
@@ -73,22 +75,24 @@ pub fn get_json(url: &str, timeout: Duration) -> Result<Value, String> {
         .ok_or_else(|| "HTTP 响应头不完整".to_string())?;
     let head = String::from_utf8_lossy(&resp[..split]);
     let body = &resp[split + 4..];
-    let chunked = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
-    let decoded = if chunked { decode_chunked(body) } else { body.to_vec() };
+    let chunked = head.lines().any(|l| {
+        l.to_ascii_lowercase().contains("transfer-encoding:")
+            && l.to_ascii_lowercase().contains("chunked")
+    });
+    let decoded = if chunked {
+        decode_chunked(body)
+    } else {
+        body.to_vec()
+    };
     serde_json::from_slice(&decoded).map_err(|e| e.to_string())
 }
 
 fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    loop {
-        let line_end = match body.windows(2).position(|w| w == b"\r\n") {
-            Some(i) => i,
-            None => break,
-        };
+    while let Some(line_end) = body.windows(2).position(|w| w == b"\r\n") {
         let size_str = String::from_utf8_lossy(&body[..line_end]);
-        let size = match usize::from_str_radix(size_str.trim().split(';').next().unwrap_or(""), 16) {
+        let size = match usize::from_str_radix(size_str.trim().split(';').next().unwrap_or(""), 16)
+        {
             Ok(0) => break,
             Ok(n) => n,
             Err(_) => break,
@@ -124,15 +128,24 @@ mod tests {
 
     #[test]
     fn content_length_body() {
-        let port = serve_once(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}");
-        let v = get_json(&format!("http://127.0.0.1:{port}/x"), Duration::from_secs(5)).unwrap();
+        let port =
+            serve_once(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}");
+        let v = get_json(
+            &format!("http://127.0.0.1:{port}/x"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert_eq!(v["a"], 1);
     }
 
     #[test]
     fn chunked_body() {
         let port = serve_once(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n2\r\n1}\r\n0\r\n\r\n");
-        let v = get_json(&format!("http://127.0.0.1:{port}/x"), Duration::from_secs(5)).unwrap();
+        let v = get_json(
+            &format!("http://127.0.0.1:{port}/x"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert_eq!(v["a"], 1);
     }
 }

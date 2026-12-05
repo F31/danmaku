@@ -3,9 +3,9 @@
 //! zlib, offline low-frequency poll, reconnect, and gift combo flush.
 
 use crate::{
-    decode_messages, dispatch_command, encode_query, frame_header, gen_web_ticket_sign,
-    mixin_key, pack, wbi_sign, GiftAggregator, OP_AUTH, OP_AUTH_REPLY, OP_HEARTBEAT,
-    OP_HEARTBEAT_REPLY, OP_MESSAGE,
+    decode_messages, dispatch_command, encode_query, frame_header, gen_web_ticket_sign, mixin_key,
+    pack, wbi_sign, GiftAggregator, OP_AUTH, OP_AUTH_REPLY, OP_HEARTBEAT, OP_HEARTBEAT_REPLY,
+    OP_MESSAGE,
 };
 use danmaku_core::config::BilibiliCfg;
 use danmaku_core::event::EventData;
@@ -97,7 +97,7 @@ impl BilibiliClient {
                 "https://live.bilibili.com/",
             ] {
                 if let Ok(u) = Url::parse(base) {
-                    let _ = jar.add_cookie_str(&cfg.cookie, &u);
+                    jar.add_cookie_str(&cfg.cookie, &u);
                 }
             }
         }
@@ -196,7 +196,13 @@ impl BilibiliClient {
                 }
             }
             Err(e) => {
-                self.log(&format!("nav 探测失败({e}) → 按游客 uid=0"), false, false, true, false);
+                self.log(
+                    &format!("nav 探测失败({e}) → 按游客 uid=0"),
+                    false,
+                    false,
+                    true,
+                    false,
+                );
                 0
             }
         };
@@ -233,8 +239,12 @@ impl BilibiliClient {
         }
         let d = j.get("data");
         let ticket = jstr(d.and_then(|d| d.get("ticket")));
-        let mut img_key = extract_32hex(&jstr(d.and_then(|d| d.get("nav")).and_then(|n| n.get("img"))));
-        let mut sub_key = extract_32hex(&jstr(d.and_then(|d| d.get("nav")).and_then(|n| n.get("sub"))));
+        let mut img_key = extract_32hex(&jstr(
+            d.and_then(|d| d.get("nav")).and_then(|n| n.get("img")),
+        ));
+        let mut sub_key = extract_32hex(&jstr(
+            d.and_then(|d| d.get("nav")).and_then(|n| n.get("sub")),
+        ));
         if img_key.is_empty() || sub_key.is_empty() {
             if let Ok(j2) = self.http_json("https://api.bilibili.com/x/web-interface/nav") {
                 let w = j2.get("data").and_then(|d| d.get("wbi_img"));
@@ -247,9 +257,13 @@ impl BilibiliClient {
         }
         let mixin = mixin_key(&img_key, &sub_key);
         if !ticket.is_empty() {
-            for base in ["https://api.live.bilibili.com/", "https://live.bilibili.com/"] {
+            for base in [
+                "https://api.live.bilibili.com/",
+                "https://live.bilibili.com/",
+            ] {
                 if let Ok(u) = Url::parse(base) {
-                    let _ = self.jar.add_cookie_str(&format!("bili_ticket={ticket}"), &u);
+                    self.jar
+                        .add_cookie_str(&format!("bili_ticket={ticket}"), &u);
                 }
             }
         }
@@ -311,7 +325,9 @@ impl BilibiliClient {
             .and_then(|d| d.get("host_list"))
             .and_then(|h| h.as_array())
             .cloned()
-            .unwrap_or_else(|| vec![json!({"host":"broadcastlv.chat.bilibili.com","wss_port":443})]);
+            .unwrap_or_else(|| {
+                vec![json!({"host":"broadcastlv.chat.bilibili.com","wss_port":443})]
+            });
         Ok((token, hosts))
     }
 
@@ -347,7 +363,10 @@ impl BilibiliClient {
                 if !self.offline_notified {
                     self.offline_notified = true;
                     self.log(
-                        &format!("真实房间 {} · 未开播 (低频探活中, 开播自动接入)", self.room_id),
+                        &format!(
+                            "真实房间 {} · 未开播 (低频探活中, 开播自动接入)",
+                            self.room_id
+                        ),
                         false,
                         true,
                         false,
@@ -360,7 +379,10 @@ impl BilibiliClient {
                 continue;
             } else {
                 self.log(
-                    &format!("真实房间 {} · live_status={}", self.room_id, self.live_status),
+                    &format!(
+                        "真实房间 {} · live_status={}",
+                        self.room_id, self.live_status
+                    ),
                     false,
                     true,
                     false,
@@ -370,7 +392,9 @@ impl BilibiliClient {
             self.offline_notified = false;
             match self.session(&mut sink) {
                 Ok(()) => {}
-                Err(WsError::Closed(e)) => self.log(&format!("WS 断开: {e}"), false, true, false, false),
+                Err(WsError::Closed(e)) => {
+                    self.log(&format!("WS 断开: {e}"), false, true, false, false)
+                }
                 Err(e) => self.log(&format!("会话异常: {e}"), false, false, false, true),
             }
             if self.stopped() {
@@ -405,7 +429,10 @@ impl BilibiliClient {
         let mut ws = WsClient::new(
             &url,
             Some(vec![
-                ("Origin".to_string(), "https://live.bilibili.com".to_string()),
+                (
+                    "Origin".to_string(),
+                    "https://live.bilibili.com".to_string(),
+                ),
                 ("User-Agent".to_string(), UA.to_string()),
             ]),
             format!("bili:{}", self.room_id),
@@ -419,13 +446,23 @@ impl BilibiliClient {
         })
         .to_string();
         ws.send_binary(&pack(OP_AUTH, auth.as_bytes(), 1, 1))?;
-        self.log(&format!("已连接 {url}, 等待鉴权…"), false, false, true, false);
+        self.log(
+            &format!("已连接 {url}, 等待鉴权…"),
+            false,
+            false,
+            true,
+            false,
+        );
         let res = self.drain(&mut ws, sink);
         ws.close();
         res
     }
 
-    fn drain(&mut self, ws: &mut WsClient, sink: &mut impl FnMut(EventData)) -> Result<(), WsError> {
+    fn drain(
+        &mut self,
+        ws: &mut WsClient,
+        sink: &mut impl FnMut(EventData),
+    ) -> Result<(), WsError> {
         let mut last_hb = Instant::now();
         loop {
             if self.stopped() {

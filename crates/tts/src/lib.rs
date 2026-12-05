@@ -51,7 +51,11 @@ pub fn pick_high(drained: Vec<Item>, latest_only: bool) -> (Option<Item>, Vec<It
         let pick = it.next();
         return (pick, it.collect());
     }
-    let events: Vec<Item> = drained.iter().filter(|d| !d.is_comment()).cloned().collect();
+    let events: Vec<Item> = drained
+        .iter()
+        .filter(|d| !d.is_comment())
+        .cloned()
+        .collect();
     let comments: Vec<Item> = drained.iter().filter(|d| d.is_comment()).cloned().collect();
     let keepped = newest_per_platform(&comments);
     if !events.is_empty() {
@@ -149,9 +153,8 @@ pub fn scale_wav(data: &[u8], factor: f64) -> Vec<u8> {
     let mut data_range: Option<(usize, usize)> = None;
     while off + 8 <= data.len() {
         let id = &data[off..off + 4];
-        let size =
-            u32::from_le_bytes([data[off + 4], data[off + 5], data[off + 6], data[off + 7]])
-                as usize;
+        let size = u32::from_le_bytes([data[off + 4], data[off + 5], data[off + 6], data[off + 7]])
+            as usize;
         let body = off + 8;
         if body + size > data.len() {
             break;
@@ -201,7 +204,10 @@ mod tests {
             it("a2", "comment|抖音"),
         ];
         let out = newest_per_platform(&items);
-        assert_eq!(out, vec![it("a2", "comment|抖音"), it("b1", "comment|bilibili")]);
+        assert_eq!(
+            out,
+            vec![it("a2", "comment|抖音"), it("b1", "comment|bilibili")]
+        );
     }
 
     #[test]
@@ -224,7 +230,10 @@ mod tests {
     #[test]
     fn pick_high_single_and_latest_only_off() {
         let one = vec![it("x", "comment|抖音")];
-        assert_eq!(pick_high(one, true), (Some(it("x", "comment|抖音")), vec![]));
+        assert_eq!(
+            pick_high(one, true),
+            (Some(it("x", "comment|抖音")), vec![])
+        );
         let two = vec![it("a", "comment|抖音"), it("b", "comment|抖音")];
         let (pick, rest) = pick_high(two, false);
         assert_eq!(pick, Some(it("a", "comment|抖音")));
@@ -287,11 +296,14 @@ mod tests {
         let mut i = 12;
         while i + 8 <= wav.len() {
             let id = &wav[i..i + 4];
-            let size = u32::from_le_bytes([wav[i + 4], wav[i + 5], wav[i + 6], wav[i + 7]]) as usize;
+            let size =
+                u32::from_le_bytes([wav[i + 4], wav[i + 5], wav[i + 6], wav[i + 7]]) as usize;
             if id == b"data" {
                 let body = i + 8;
                 return wav[body..body + size]
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|c| i16::from_le_bytes([c[0], c[1]]))
                     .collect();
             }

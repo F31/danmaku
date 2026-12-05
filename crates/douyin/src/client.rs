@@ -49,8 +49,7 @@ fn parse_http(url: &str) -> Result<(String, u16, String), String> {
     let (host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) => (
             h.to_string(),
-            p.parse::<u16>()
-                .map_err(|_| format!("端口无效: {p}"))?,
+            p.parse::<u16>().map_err(|_| format!("端口无效: {p}"))?,
         ),
         None => (hostport.to_string(), 80u16),
     };
@@ -78,8 +77,10 @@ pub fn http_get_json(url: &str, timeout: Duration) -> Result<Value, String> {
         last.map(|e| e.to_string())
             .unwrap_or_else(|| "no address".into())
     })?;
-    s.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
     let req = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut resp = Vec::new();
@@ -120,19 +121,44 @@ fn probe_status(http_base: &str, room_id: &str) {
         Ok(v) => {
             let (live, name) = parse_status(&v);
             if live {
-                platform_log("抖音", &format!("服务在线 · 直播间「{name}」正在直播"), true, false, false, false);
+                platform_log(
+                    "抖音",
+                    &format!("服务在线 · 直播间「{name}」正在直播"),
+                    true,
+                    false,
+                    false,
+                    false,
+                );
             } else {
-                platform_log("抖音", "服务在线 · 房间当前未开播 (保持等待)", false, true, false, false);
+                platform_log(
+                    "抖音",
+                    "服务在线 · 房间当前未开播 (保持等待)",
+                    false,
+                    true,
+                    false,
+                    false,
+                );
             }
         }
         Err(_) => {
-            platform_log("抖音", "状态查询失败(服务可能仍在启动)", false, true, false, false);
+            platform_log(
+                "抖音",
+                "状态查询失败(服务可能仍在启动)",
+                false,
+                true,
+                false,
+                false,
+            );
         }
     }
 }
 
 #[cfg(windows)]
-fn spawn_hidden(exe: &Path, cwd: &Path, log: std::fs::File) -> std::io::Result<std::process::Child> {
+fn spawn_hidden(
+    exe: &Path,
+    cwd: &Path,
+    log: std::fs::File,
+) -> std::io::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     std::process::Command::new(exe)
         .current_dir(cwd)
@@ -143,7 +169,11 @@ fn spawn_hidden(exe: &Path, cwd: &Path, log: std::fs::File) -> std::io::Result<s
 }
 
 #[cfg(not(windows))]
-fn spawn_hidden(exe: &Path, cwd: &Path, log: std::fs::File) -> std::io::Result<std::process::Child> {
+fn spawn_hidden(
+    exe: &Path,
+    cwd: &Path,
+    log: std::fs::File,
+) -> std::io::Result<std::process::Child> {
     std::process::Command::new(exe)
         .current_dir(cwd)
         .stdout(log.try_clone()?)
@@ -204,7 +234,12 @@ pub struct DouyinClient {
 }
 
 impl DouyinClient {
-    pub fn new(room_id: impl Into<String>, cfg: DouyinCfg, root: PathBuf, stop: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        room_id: impl Into<String>,
+        cfg: DouyinCfg,
+        root: PathBuf,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
         let stall_sec = cfg.stall_restart_sec;
         Self {
             room_id: room_id.into(),
@@ -256,7 +291,14 @@ impl DouyinClient {
                         false,
                     ),
                     Ok(false) => {}
-                    Err(e) => platform_log("抖音", &format!("服务未就绪: {e}"), false, false, false, true),
+                    Err(e) => platform_log(
+                        "抖音",
+                        &format!("服务未就绪: {e}"),
+                        false,
+                        false,
+                        false,
+                        true,
+                    ),
                 }
             }
             if let Err(e) = self.session(&mut sink) {
@@ -286,7 +328,14 @@ impl DouyinClient {
         let mut ws = WsClient::new(&url, None, format!("dy:{}", self.room_id))
             .map_err(|e| WsError::Parse(e.to_string()))?;
         ws.connect(Duration::from_secs(15))?;
-        platform_log("抖音", &format!("弹幕流已连接 {url}"), true, false, false, false);
+        platform_log(
+            "抖音",
+            &format!("弹幕流已连接 {url}"),
+            true,
+            false,
+            false,
+            false,
+        );
         let mut last_msg = Instant::now();
         let result = loop {
             if self.stopped() {
@@ -321,8 +370,11 @@ impl DouyinClient {
                 }
                 Err(WsError::Timeout) => {
                     let idle = last_msg.elapsed().as_secs() as i64;
-                    if should_restart(self.stall_sec, room_is_live(&self.http_base(), &self.room_id), idle)
-                    {
+                    if should_restart(
+                        self.stall_sec,
+                        room_is_live(&self.http_base(), &self.room_id),
+                        idle,
+                    ) {
                         platform_log(
                             "抖音",
                             &format!("⚠ {idle}s 没有任何事件(直播中) → 重启采集服务"),
@@ -332,9 +384,7 @@ impl DouyinClient {
                             false,
                         );
                         kill_service();
-                        break Err(WsError::Closed(format!(
-                            "上游静默 {idle}s, 已重启采集服务"
-                        )));
+                        break Err(WsError::Closed(format!("上游静默 {idle}s, 已重启采集服务")));
                     }
                 }
                 Err(e) => break Err(e),
@@ -348,7 +398,14 @@ impl DouyinClient {
         match code {
             "ROOM_ONLINE" => platform_log(
                 "抖音",
-                &format!("{message} (主播: {})", if live_name.is_empty() { "未知" } else { live_name }),
+                &format!(
+                    "{message} (主播: {})",
+                    if live_name.is_empty() {
+                        "未知"
+                    } else {
+                        live_name
+                    }
+                ),
                 true,
                 false,
                 false,
@@ -414,8 +471,11 @@ mod tests {
             s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"data\":{\"is_live\":true,\"live_name\":\"\xe4\xb8\xbb\xe6\x92\xad\"}}")
                 .unwrap();
         });
-        let v = http_get_json(&format!("http://127.0.0.1:{port}/api/v1/rooms/1/status"), Duration::from_secs(5))
-            .unwrap();
+        let v = http_get_json(
+            &format!("http://127.0.0.1:{port}/api/v1/rooms/1/status"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         let (live, name) = parse_status(&v);
         assert!(live);
         assert_eq!(name, "主播");

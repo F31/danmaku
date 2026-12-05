@@ -48,7 +48,11 @@ pub fn set_logfile(path: impl AsRef<std::path::Path>) -> bool {
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    match std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         Ok(f) => {
             *LOG_FILE.lock().unwrap() = Some(f);
             mirror(&format!("===== 朗读器启动 {} =====", now_full()));

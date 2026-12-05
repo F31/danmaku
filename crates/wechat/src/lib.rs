@@ -114,7 +114,7 @@ pub fn harvest(
 ) -> Vec<(String, String)> {
     let mut fresh = Vec::new();
     for it in items {
-        if SKIP_BADGES.iter().any(|b| *b == it.badge.as_str()) {
+        if SKIP_BADGES.contains(&it.badge.as_str()) {
             continue;
         }
         if it.content.is_empty() {
