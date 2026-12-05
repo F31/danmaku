@@ -217,7 +217,11 @@ impl WechatClient {
         for (nick, content) in fresh {
             sink(EventData {
                 platform: Platform::WeChat,
-                event: Event::Chat { nick, content },
+                event: Event::Chat {
+                    nick,
+                    uid: None,
+                    content,
+                },
             });
         }
     }

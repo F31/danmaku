@@ -21,10 +21,14 @@ pub struct Envelope {
 pub enum Event {
     Chat {
         nick: String,
+        /// Stable per-platform user id (Douyin sec_uid/id, Bilibili uid,
+        /// YouTube authorChannelId). None when the platform does not expose one.
+        uid: Option<String>,
         content: String,
     },
     Gift {
         nick: String,
+        uid: Option<String>,
         item: String,
         num: i64,
         /// Douyin gift value in diamonds.
@@ -40,25 +44,45 @@ pub enum Event {
     },
     EnterRoom {
         nick: String,
+        uid: Option<String>,
     },
     Follow {
         nick: String,
+        uid: Option<String>,
     },
     Like {
         nick: String,
+        uid: Option<String>,
         count: i64,
     },
     Subscribe {
         nick: String,
+        uid: Option<String>,
         item: String,
         num: i64,
     },
     SuperChat {
         nick: String,
+        uid: Option<String>,
         content: String,
         price: f64,
     },
     EndLive,
+}
+
+impl Event {
+    pub fn uid(&self) -> Option<&str> {
+        match self {
+            Event::Chat { uid, .. }
+            | Event::Gift { uid, .. }
+            | Event::EnterRoom { uid, .. }
+            | Event::Follow { uid, .. }
+            | Event::Like { uid, .. }
+            | Event::Subscribe { uid, .. }
+            | Event::SuperChat { uid, .. } => uid.as_deref(),
+            Event::EndLive => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

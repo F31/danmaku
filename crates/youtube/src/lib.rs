@@ -210,10 +210,28 @@ fn name_of(p: &Value) -> String {
     runs_text(p.get("authorName")).trim().to_string()
 }
 
+/// Stable author id: `authorChannelId.value` (UC…) or `authorExternalChannelId`.
+fn author_uid(p: &Value) -> Option<String> {
+    if let Some(v) = p
+        .get("authorChannelId")
+        .and_then(|c| c.get("value"))
+        .and_then(|v| v.as_str())
+    {
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    p.get("authorExternalChannelId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
 /// `_dispatch`: one renderer payload → zero or more events (membership can emit two).
 pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Event> {
     let name = name_of(p);
     let mid = py_str(p.get("id"));
+    let uid = author_uid(p);
     match kind {
         "liveChatTextMessageRenderer" => {
             if dedupe.is_dup(&mid, now) {
@@ -225,6 +243,7 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             } else {
                 vec![Event::Chat {
                     nick: name,
+                    uid,
                     content: text,
                 }]
             }
@@ -251,6 +270,7 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             }
             vec![Event::Gift {
                 nick: name,
+                uid,
                 item: label,
                 num: 1,
                 diamond: None,
@@ -278,12 +298,14 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             }
             let mut out = vec![Event::Subscribe {
                 nick: name.clone(),
+                uid: uid.clone(),
                 item,
                 num: 1,
             }];
             if !text.is_empty() {
                 out.push(Event::Chat {
                     nick: name,
+                    uid,
                     content: text,
                 });
             }
@@ -304,6 +326,7 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             }
             vec![Event::Gift {
                 nick: name,
+                uid,
                 item: format!("频道会员(赠送×{num})"),
                 num,
                 diamond: None,
@@ -322,6 +345,7 @@ pub fn dispatch(kind: &str, p: &Value, dedupe: &mut Dedupe, now: f64) -> Vec<Eve
             } else {
                 vec![Event::Subscribe {
                     nick: name,
+                    uid,
                     item: "收到会员".into(),
                     num: 1,
                 }]
@@ -558,6 +582,7 @@ mod tests {
             ev,
             vec![Event::Chat {
                 nick: "Ann".into(),
+                uid: None,
                 content: "hello".into()
             }]
         );
@@ -565,6 +590,22 @@ mod tests {
         // empty text dropped
         let p2 = json!({"id":"m2","authorName":{"simpleText":"Ann"},"message":{"runs":[]}});
         assert!(dispatch("liveChatTextMessageRenderer", &p2, &mut d, 0.0).is_empty());
+    }
+
+    #[test]
+    fn author_channel_id_becomes_uid() {
+        let mut d = Dedupe::default();
+        let p = json!({
+            "id":"u1",
+            "authorName":{"simpleText":"Ann"},
+            "authorChannelId":{"value":"UCabc123"},
+            "message":{"simpleText":"hi"}
+        });
+        let ev = dispatch("liveChatTextMessageRenderer", &p, &mut d, 0.0);
+        match &ev[0] {
+            Event::Chat { uid, .. } => assert_eq!(uid.as_deref(), Some("UCabc123")),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -610,6 +651,7 @@ mod tests {
             ev[0],
             Event::Subscribe {
                 nick: "Cy".into(),
+                uid: None,
                 item: "会员里程碑".into(),
                 num: 1
             }
@@ -618,6 +660,7 @@ mod tests {
             ev[1],
             Event::Chat {
                 nick: "Cy".into(),
+                uid: None,
                 content: "hi".into()
             }
         );
@@ -654,6 +697,7 @@ mod tests {
             ),
             vec![Event::Subscribe {
                 nick: "Eve".into(),
+                uid: None,
                 item: "收到会员".into(),
                 num: 1
             }]

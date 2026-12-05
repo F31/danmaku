@@ -173,6 +173,7 @@ impl Shared {
                 "platform": platform.as_str(),
                 "kind": kind,
                 "body": body,
+                "uid": event.uid(),
                 "event": ev,
             })
             .to_string();
@@ -327,7 +328,7 @@ impl Shared {
 /// Human-readable `(kind, body)` for one normalized event, for console/log lines.
 fn describe_event(ev: &Event) -> (String, String) {
     match ev {
-        Event::Chat { nick, content } => ("Chat".to_string(), format!("{nick}: {content}")),
+        Event::Chat { nick, content, .. } => ("Chat".to_string(), format!("{nick}: {content}")),
         Event::Gift {
             nick,
             item,
@@ -348,10 +349,12 @@ fn describe_event(ev: &Event) -> (String, String) {
                 format!("{nick} 送出 {item} x{num}{value}"),
             )
         }
-        Event::EnterRoom { nick } => ("EnterRoom".to_string(), format!("{nick} 进入直播间")),
-        Event::Follow { nick } => ("Follow".to_string(), format!("{nick} 关注")),
-        Event::Like { nick, count } => ("Like".to_string(), format!("{nick} 点赞 x{count}")),
-        Event::Subscribe { nick, item, num } => (
+        Event::EnterRoom { nick, .. } => ("EnterRoom".to_string(), format!("{nick} 进入直播间")),
+        Event::Follow { nick, .. } => ("Follow".to_string(), format!("{nick} 关注")),
+        Event::Like { nick, count, .. } => ("Like".to_string(), format!("{nick} 点赞 x{count}")),
+        Event::Subscribe {
+            nick, item, num, ..
+        } => (
             "Subscribe".to_string(),
             format!("{nick} 开通 {item} x{num}"),
         ),
@@ -359,6 +362,7 @@ fn describe_event(ev: &Event) -> (String, String) {
             nick,
             content,
             price,
+            ..
         } => (
             "SuperChat".to_string(),
             format!("{nick} [¥{price:.1}] {content}"),
@@ -884,6 +888,7 @@ mod tests {
             Platform::Douyin,
             &Event::Chat {
                 nick: "阿糖不甜".into(),
+                uid: None,
                 content: "你好".into(),
             },
         );
@@ -905,6 +910,7 @@ mod tests {
             Platform::Douyin,
             &Event::Chat {
                 nick: "A".into(),
+                uid: None,
                 content: "hi".into(),
             },
         );
@@ -920,6 +926,7 @@ mod tests {
             Platform::Douyin,
             &Event::Gift {
                 nick: "A".into(),
+                uid: None,
                 item: "小心心".into(),
                 num: 1,
                 diamond: Some(5),
@@ -946,6 +953,7 @@ mod tests {
             Platform::Douyin,
             &Event::Chat {
                 nick: "A".into(),
+                uid: None,
                 content: "one".into(),
             },
         );
@@ -954,6 +962,7 @@ mod tests {
             Platform::Douyin,
             &Event::Chat {
                 nick: "B".into(),
+                uid: None,
                 content: "two".into(),
             },
         );

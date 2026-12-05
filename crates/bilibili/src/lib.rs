@@ -220,18 +220,20 @@ pub fn parse_gift_v2(pb_b64: &str) -> String {
     String::new()
 }
 
-/// `_parse_interact_v2`: (nick, msg_type, source_room).
-pub fn parse_interact_v2(pb_b64: &str) -> (String, i64, i64) {
+/// `_parse_interact_v2`: (nick, msg_type, source_room, uid).
+pub fn parse_interact_v2(pb_b64: &str) -> (String, i64, i64, Option<String>) {
     let raw = match decode_b64(pb_b64) {
         Ok(b) => b,
-        Err(_) => return (String::new(), 0, 0),
+        Err(_) => return (String::new(), 0, 0, None),
     };
     let mut uname = String::new();
     let mut real = String::new();
     let mut msg_type = 0i64;
     let mut room = 0i64;
+    let mut uid: Option<String> = None;
     for (f, wt, v) in pb_fields(&raw) {
         match (f, wt, v) {
+            (1, 0, PbVal::Varint(x)) if x > 0 => uid = Some(x.to_string()),
             (2, 2, PbVal::Bytes(b)) => uname = lossy(&b),
             (5, 0, PbVal::Varint(x)) => msg_type = x as i64,
             (6, 0, PbVal::Varint(x)) => room = x as i64,
@@ -255,7 +257,22 @@ pub fn parse_interact_v2(pb_b64: &str) -> (String, i64, i64) {
     } else {
         real
     };
-    (rstrip_stars(&name), msg_type, room)
+    (rstrip_stars(&name), msg_type, room, uid)
+}
+
+/// SEND_GIFT_V2 uid (field 1 varint).
+pub fn parse_gift_v2_uid(pb_b64: &str) -> Option<String> {
+    let raw = decode_b64(pb_b64).ok()?;
+    for (f, wt, v) in pb_fields(&raw) {
+        if f == 1 && wt == 0 {
+            if let PbVal::Varint(x) = v {
+                if x > 0 {
+                    return Some(x.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 // ── WS frame codec ──
@@ -353,6 +370,15 @@ fn jstr(v: Option<&Value>) -> String {
     }
 }
 
+fn uid_opt(v: Option<&Value>) -> Option<String> {
+    let s = jstr(v);
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
 fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -417,20 +443,27 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
             .and_then(|a| a.get(1))
             .map(|v| jstr(Some(v)))
             .unwrap_or_default();
+        let uid = uid_opt(
+            info.and_then(|a| a.get(2))
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first()),
+        );
         if !text.is_empty() || !nick.is_empty() {
             out.push(Event::Chat {
                 nick,
+                uid,
                 content: text,
             });
         }
     } else if cmd == "INTERACT_WORD" {
         let d = nested(data, "data");
         let nick = jstr(d.get("uname"));
+        let uid = uid_opt(d.get("uid"));
         let mt = as_i64(d.get("msg_type"), 0);
         if mt == 1 && !nick.is_empty() {
-            out.push(Event::EnterRoom { nick });
+            out.push(Event::EnterRoom { nick, uid });
         } else if mt == 2 && !nick.is_empty() {
-            out.push(Event::Follow { nick });
+            out.push(Event::Follow { nick, uid });
         }
     } else if cmd == "LIKE_INFO_V3_CLICK" {
         let d = nested(data, "data");
@@ -438,7 +471,11 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
         if !nick.is_empty() {
             let lc = d.get("like_count");
             let count = if truthy(lc) { as_i64(lc, 1) } else { 1 };
-            out.push(Event::Like { nick, count });
+            out.push(Event::Like {
+                nick,
+                uid: uid_opt(d.get("uid")),
+                count,
+            });
         }
     } else if cmd == "SEND_GIFT" || cmd == "COMBO_SEND" {
         // aggregated separately
@@ -451,6 +488,7 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
         if !nick.is_empty() {
             out.push(Event::Gift {
                 nick,
+                uid: parse_gift_v2_uid(&jstr(d.get("pb"))),
                 item: "礼物".into(),
                 num: 1,
                 diamond: None,
@@ -475,14 +513,25 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
             });
         let num = as_i64(d.get("num"), 1).max(1);
         if !nick.is_empty() {
-            out.push(Event::Subscribe { nick, item, num });
+            out.push(Event::Subscribe {
+                nick,
+                uid: uid_opt(d.get("uid")),
+                item,
+                num,
+            });
         }
     } else if cmd == "SUPER_CHAT_MESSAGE" {
         let d = nested(data, "data");
         let nick = jstr(d.get("user_info").and_then(|u| u.get("uname")));
+        let uid = uid_opt(
+            d.get("user_info")
+                .and_then(|u| u.get("uid"))
+                .or_else(|| d.get("uid")),
+        );
         if !nick.is_empty() {
             out.push(Event::SuperChat {
                 nick,
+                uid,
                 content: jstr(d.get("message")),
                 price: as_f64(d.get("price"), 0.0),
             });
@@ -491,14 +540,14 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
         out.push(Event::EndLive);
     } else if cmd == "INTERACT_WORD_V2" {
         let d = nested(data, "data");
-        let (nick, mt, ev_room) = parse_interact_v2(&jstr(d.get("pb")));
+        let (nick, mt, ev_room, uid) = parse_interact_v2(&jstr(d.get("pb")));
         if ev_room != 0 && ev_room != room_id {
             return out;
         }
         if mt == 1 && !nick.is_empty() {
-            out.push(Event::EnterRoom { nick });
+            out.push(Event::EnterRoom { nick, uid });
         } else if mt == 2 && !nick.is_empty() {
-            out.push(Event::Follow { nick });
+            out.push(Event::Follow { nick, uid });
         }
     } else if cmd == "USER_TOAST_MSG" || cmd == "USER_TOAST_MSG_V2" {
         let d = nested(data, "data");
@@ -510,7 +559,12 @@ pub fn dispatch_command(cmd: &str, data: &Value, room_id: i64) -> Vec<Event> {
         if !nick.is_empty() && truthy(unit) {
             let item = jstr(unit);
             let num = as_i64(d.get("num"), 1).max(1);
-            out.push(Event::Subscribe { nick, item, num });
+            out.push(Event::Subscribe {
+                nick,
+                uid: uid_opt(d.get("uid")),
+                item,
+                num,
+            });
         }
     }
     out
@@ -525,6 +579,7 @@ pub struct GiftAggregator {
 
 struct Agg {
     name: String,
+    uid: Option<String>,
     item: String,
     num: i64,
     price_zi: f64,
@@ -542,6 +597,7 @@ impl GiftAggregator {
             None => Vec::new(),
             Some(ent) => vec![Event::Gift {
                 nick: ent.name,
+                uid: ent.uid,
                 item: ent.item,
                 num: ent.num,
                 diamond: None,
@@ -593,6 +649,11 @@ impl GiftAggregator {
         let total = num.max(combo_num);
         let combo = truthy(d.get("combo_send")) || truthy(d.get("batch_combo_id")) || combo_num > 1;
         let price_zi = as_f64(d.get("price"), 0.0);
+        let uid_val = if uid.is_empty() {
+            None
+        } else {
+            Some(uid.clone())
+        };
         let key = format!("{uid}|{gid}");
         match self.map.get_mut(&key) {
             None => {
@@ -600,6 +661,7 @@ impl GiftAggregator {
                     key.clone(),
                     Agg {
                         name: uname,
+                        uid: uid_val,
                         item: gname,
                         num: total,
                         price_zi,
@@ -728,8 +790,11 @@ mod tests {
         interact.extend(pb_varint(5, 2));
         interact.extend(pb_varint(6, 100));
         interact.extend(pb_len(9, &sub9));
-        let (name, mt, room) = parse_interact_v2(&b64(&interact));
-        assert_eq!((name.as_str(), mt, room), ("李四", 2, 100));
+        let (name, mt, room, uid) = parse_interact_v2(&b64(&interact));
+        assert_eq!(
+            (name.as_str(), mt, room, uid.as_deref()),
+            ("李四", 2, 100, None)
+        );
     }
 
     #[test]
@@ -761,6 +826,7 @@ mod tests {
             dispatch_command("DANMU_MSG", &chat, 1),
             vec![Event::Chat {
                 nick: "Ann".into(),
+                uid: Some("0".into()),
                 content: "hi".into()
             }]
         );
@@ -769,6 +835,7 @@ mod tests {
             dispatch_command("GUARD_BUY", &guard, 1),
             vec![Event::Subscribe {
                 nick: "A".into(),
+                uid: None,
                 item: "舰长".into(),
                 num: 1
             }]
@@ -778,6 +845,7 @@ mod tests {
             dispatch_command("SUPER_CHAT_MESSAGE", &sc, 1),
             vec![Event::SuperChat {
                 nick: "S".into(),
+                uid: None,
                 content: "yo".into(),
                 price: 30.0
             }]
@@ -794,7 +862,10 @@ mod tests {
         assert!(dispatch_command("INTERACT_WORD_V2", &v2, 123).is_empty());
         assert_eq!(
             dispatch_command("INTERACT_WORD_V2", &v2, 999),
-            vec![Event::EnterRoom { nick: "X".into() }]
+            vec![Event::EnterRoom {
+                nick: "X".into(),
+                uid: None
+            }]
         );
     }
 
@@ -807,12 +878,14 @@ mod tests {
         match &ev[0] {
             Event::Gift {
                 nick,
+                uid,
                 item,
                 num,
                 price_yuan,
                 ..
             } => {
                 assert_eq!(nick, "A");
+                assert_eq!(uid.as_deref(), Some("1"));
                 assert_eq!(item, "花");
                 assert_eq!(*num, 2);
                 assert_eq!(*price_yuan, Some(1.0));

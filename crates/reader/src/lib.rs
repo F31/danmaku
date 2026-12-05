@@ -156,6 +156,7 @@ impl TemplatePicker {
 
 struct DyAgg {
     name: String,
+    uid: Option<String>,
     item: String,
     num: i64,
     value: i64,
@@ -311,7 +312,14 @@ impl Policy {
     }
 
     /// Speak a gift (tiering between `gift` and `gift_big`).
-    pub fn voice_gift(&mut self, nick: &str, item: &str, num: i64, value: i64) -> Vec<Action> {
+    pub fn voice_gift(
+        &mut self,
+        nick: &str,
+        item: &str,
+        num: i64,
+        value: i64,
+        uid: Option<&str>,
+    ) -> Vec<Action> {
         if !self.read.gifts {
             return Vec::new();
         }
@@ -370,6 +378,7 @@ impl Policy {
             ("gift_value", json!(value)),
             ("say_nick", json!(say_nick)),
             ("nick", json!(nick)),
+            ("uid", json!(uid)),
             ("content", json!(text)),
         ]);
         vec![self.speak(&text, "gift", "high", extra)]
@@ -377,7 +386,7 @@ impl Policy {
 
     fn flush_dy_key(&mut self, key: &str) -> Vec<Action> {
         if let Some(ent) = self.dy.remove(key) {
-            self.voice_gift(&ent.name, &ent.item, ent.num, ent.value)
+            self.voice_gift(&ent.name, &ent.item, ent.num, ent.value, ent.uid.as_deref())
         } else {
             Vec::new()
         }
@@ -403,6 +412,7 @@ impl Policy {
         &mut self,
         platform: Platform,
         nick: &str,
+        uid: Option<&str>,
         item: &str,
         num: i64,
         diamond: Option<i64>,
@@ -413,12 +423,16 @@ impl Policy {
     ) -> Vec<Action> {
         let value = self.gift_value(platform, diamond, price_yuan);
         let need = self.read.vip_min_diamond;
-        self.vip.register(nick, value, need, now);
+        let vip_key = uid.unwrap_or(nick);
+        self.vip.register(vip_key, value, need, now);
         if platform == Platform::Douyin {
             let gid = group_id
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("{nick}|{item}"));
+                .unwrap_or_else(|| {
+                    let who = uid.unwrap_or(nick);
+                    format!("{who}|{item}")
+                });
             let num = num.max(1);
             let flush = match self.dy.get_mut(&gid) {
                 None => {
@@ -426,6 +440,7 @@ impl Policy {
                         gid.clone(),
                         DyAgg {
                             name: nick.to_string(),
+                            uid: uid.map(|s| s.to_string()),
                             item: item.to_string(),
                             num,
                             value,
@@ -440,6 +455,9 @@ impl Policy {
                     if !nick.is_empty() {
                         ent.name = nick.to_string();
                     }
+                    if uid.is_some() {
+                        ent.uid = uid.map(|s| s.to_string());
+                    }
                     if !item.is_empty() {
                         ent.item = item.to_string();
                     }
@@ -453,14 +471,14 @@ impl Policy {
             let _ = flush;
             Vec::new()
         } else {
-            self.voice_gift(nick, item, num, value)
+            self.voice_gift(nick, item, num, value, uid)
         }
     }
 
     pub fn handle(&mut self, platform: Platform, event: &Event, now: f64) -> Vec<Action> {
         let plat = platform.as_str();
         match event {
-            Event::Chat { nick, content } => {
+            Event::Chat { nick, uid, content } => {
                 if nick.is_empty() || content.is_empty() {
                     return Vec::new();
                 }
@@ -476,7 +494,8 @@ impl Policy {
                 if self.blocked(nick, content) {
                     return Vec::new();
                 }
-                let key = format!("chat|{plat}|{nick}|{content}");
+                let who = uid.as_deref().unwrap_or(nick);
+                let key = format!("chat|{plat}|{who}|{content}");
                 if !self.dedupe.should_read(&key, now) {
                     return Vec::new();
                 }
@@ -503,10 +522,12 @@ impl Policy {
                 let extra = Self::extra(&[
                     ("answer_only", json!(answer_only)),
                     ("nick", json!(speak_nick)),
+                    ("uid", json!(uid)),
                     ("content", json!(content)),
                     ("platform", json!(plat)),
                 ]);
-                if self.read.vip_gifters && self.vip.is_vip(nick, now) {
+                let vip_key = uid.as_deref().unwrap_or(nick);
+                if self.read.vip_gifters && self.vip.is_vip(vip_key, now) {
                     vec![self.speak(&text, &format!("vip|comment|{plat}"), "vip", extra)]
                 } else {
                     vec![self.speak(&text, &format!("comment|{plat}"), "high", extra)]
@@ -514,6 +535,7 @@ impl Policy {
             }
             Event::Gift {
                 nick,
+                uid,
                 item,
                 num,
                 diamond,
@@ -524,6 +546,7 @@ impl Policy {
             } => self.handle_gift(
                 platform,
                 nick,
+                uid.as_deref(),
                 item,
                 *num,
                 *diamond,
@@ -532,10 +555,11 @@ impl Policy {
                 repeat_end.unwrap_or(0),
                 now,
             ),
-            Event::EnterRoom { nick } => {
+            Event::EnterRoom { nick, uid } => {
+                let who = uid.as_deref().unwrap_or(nick);
                 if !self.read.joins
                     || nick.is_empty()
-                    || !self.dedupe.should_read(&format!("join|{plat}|{nick}"), now)
+                    || !self.dedupe.should_read(&format!("join|{plat}|{who}"), now)
                 {
                     return Vec::new();
                 }
@@ -546,14 +570,16 @@ impl Policy {
                     None,
                     "",
                 );
-                vec![self.speak(&text, "join", "low", Value::Null)]
+                let extra = Self::extra(&[("uid", json!(uid))]);
+                vec![self.speak(&text, "join", "low", extra)]
             }
-            Event::Follow { nick } => {
+            Event::Follow { nick, uid } => {
+                let who = uid.as_deref().unwrap_or(nick);
                 if !self.read.follows
                     || nick.is_empty()
                     || !self
                         .dedupe
-                        .should_read(&format!("follow|{plat}|{nick}"), now)
+                        .should_read(&format!("follow|{plat}|{who}"), now)
                 {
                     return Vec::new();
                 }
@@ -564,12 +590,14 @@ impl Policy {
                     None,
                     "",
                 );
-                vec![self.speak(&text, "follow", "high", Value::Null)]
+                let extra = Self::extra(&[("uid", json!(uid))]);
+                vec![self.speak(&text, "follow", "high", extra)]
             }
-            Event::Like { nick, count } => {
+            Event::Like { nick, uid, count } => {
+                let who = uid.as_deref().unwrap_or(nick);
                 if !self.read.likes
                     || nick.is_empty()
-                    || !self.dedupe.should_read(&format!("like|{plat}|{nick}"), now)
+                    || !self.dedupe.should_read(&format!("like|{plat}|{who}"), now)
                 {
                     return Vec::new();
                 }
@@ -584,16 +612,23 @@ impl Policy {
                     None,
                     "",
                 );
-                vec![self.speak(&text, "like", "low", Value::Null)]
+                let extra = Self::extra(&[("uid", json!(uid))]);
+                vec![self.speak(&text, "like", "low", extra)]
             }
-            Event::Subscribe { nick, item, num } => {
+            Event::Subscribe {
+                nick,
+                uid,
+                item,
+                num,
+            } => {
                 if !self.read.guards || nick.is_empty() {
                     return Vec::new();
                 }
+                let who = uid.as_deref().unwrap_or(nick);
                 let num = (*num).max(1);
                 if !self
                     .dedupe
-                    .should_read(&format!("guard|{plat}|{nick}|{item}|{num}"), now)
+                    .should_read(&format!("guard|{plat}|{who}|{item}|{num}"), now)
                 {
                     return Vec::new();
                 }
@@ -609,9 +644,12 @@ impl Policy {
                     None,
                     nil_or_empty(nick),
                 );
-                vec![self.speak(&text, "guard", "high", Value::Null)]
+                let extra = Self::extra(&[("uid", json!(uid))]);
+                vec![self.speak(&text, "guard", "high", extra)]
             }
-            Event::SuperChat { nick, content, .. } => {
+            Event::SuperChat {
+                nick, uid, content, ..
+            } => {
                 if !self.read.superchats || nick.is_empty() {
                     return Vec::new();
                 }
@@ -623,7 +661,8 @@ impl Policy {
                     None,
                     "",
                 );
-                vec![self.speak(&text, "superchat", "high", Value::Null)]
+                let extra = Self::extra(&[("uid", json!(uid))]);
+                vec![self.speak(&text, "superchat", "high", extra)]
             }
             Event::EndLive => Vec::new(),
         }
@@ -716,6 +755,7 @@ mod tests {
     ) -> Event {
         Event::Gift {
             nick: nick.into(),
+            uid: None,
             item: item.into(),
             num,
             diamond,
@@ -733,6 +773,7 @@ mod tests {
             Platform::Douyin,
             &Event::Chat {
                 nick: "阿糖不甜".into(),
+                uid: None,
                 content: "你好".into(),
             },
             0.0,
@@ -753,6 +794,7 @@ mod tests {
             Platform::Douyin,
             &Event::Chat {
                 nick: "阿糖不甜".into(),
+                uid: None,
                 content: "你好".into(),
             },
             0.0,
@@ -769,6 +811,7 @@ mod tests {
                 Platform::Douyin,
                 &Event::Chat {
                     nick: "A".into(),
+                    uid: None,
                     content: "我来倒立".into()
                 },
                 0.0
@@ -785,6 +828,7 @@ mod tests {
                 Platform::Bilibili,
                 &Event::Chat {
                     nick: "A".into(),
+                    uid: None,
                     content: "这是广告".into()
                 },
                 0.0
@@ -794,6 +838,7 @@ mod tests {
         let mut p = Policy::new(ReadCfg::default(), false);
         let ev = Event::Chat {
             nick: "A".into(),
+            uid: None,
             content: "hi".into(),
         };
         assert_eq!(p.handle(Platform::Douyin, &ev, 1.0).len(), 1);
@@ -814,6 +859,7 @@ mod tests {
             Platform::Douyin,
             &Event::Chat {
                 nick: "VIP".into(),
+                uid: None,
                 content: "hi".into(),
             },
             1.0,
@@ -828,7 +874,7 @@ mod tests {
         assert_eq!(Policy::gift_phrase("小心心", 3), "3个小心心");
         assert_eq!(Policy::gift_phrase("小心心", 100), "一大堆小心心");
         let mut p = Policy::new(ReadCfg::default(), false);
-        let a = p.voice_gift("A", "花", 2, 0);
+        let a = p.voice_gift("A", "花", 2, 0, None);
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].tag, "gift");
         assert_eq!(a[0].extra["gift_num"], 2);

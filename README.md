@@ -14,6 +14,8 @@
 - 策略管线：昵称缩写、屏蔽词/用户、去重、礼物连击聚合、VIP 打赏人插队、模板池、字数限制
 - 输出：数字人桥（按平台节流，`answer_only`/结构化礼物字段）与本地 TTS（语音桥 / SAPI 回退 + WinMM 播放）
 - 单进程、多线程、阻塞 IO（不依赖 tokio）；配置热加载；托盘与 console 指令
+- 事件携带用户唯一标识 `uid`（抖音 `sec_uid`/`id`、B站 `uid`、YouTube `authorChannelId`；
+  视频号暂无），随事件流 JSON 与 DH `extra.uid` 输出，弹幕窗口显示并可复制。
 
 ## 目录结构
 

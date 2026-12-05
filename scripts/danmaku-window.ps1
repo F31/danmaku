@@ -79,7 +79,7 @@ $btnCopy.AutoSize = $true
 $btnCopy.add_Click({
   if ($list.SelectedItems.Count -eq 0) { return }
   $lines = foreach ($it in $list.SelectedItems) {
-    "{0} [{1}] {2}: {3}" -f $it.SubItems[0].Text, $it.SubItems[1].Text, $it.SubItems[2].Text, $it.SubItems[3].Text
+    "{0} [{1}] {2} uid={3}: {4}" -f $it.SubItems[0].Text, $it.SubItems[1].Text, $it.SubItems[2].Text, $it.SubItems[3].Text, $it.SubItems[4].Text
   }
   try { Set-Clipboard -Value ($lines -join "`r`n") } catch {}
 })
@@ -108,7 +108,8 @@ $list.HideSelection = $false
 $list.Columns.Add('时间', 72) | Out-Null
 $list.Columns.Add('平台', 80) | Out-Null
 $list.Columns.Add('类型', 90) | Out-Null
-$list.Columns.Add('内容', 660) | Out-Null
+$list.Columns.Add('UID', 150) | Out-Null
+$list.Columns.Add('内容', 520) | Out-Null
 
 $form.Controls.Add($list) | Out-Null
 $form.Controls.Add($top) | Out-Null
@@ -124,21 +125,22 @@ $KindColor = @{
   EndLive = [System.Drawing.Color]::DimGray
 }
 
-function Pass-Filter([string]$kind, [string]$platform, [string]$content) {
+function Pass-Filter([string]$kind, [string]$platform, [string]$content, [string]$uid) {
   if ($filters.ContainsKey($kind) -and -not $filters[$kind].Checked) { return $false }
   $q = $txt.Text.Trim()
   if ($q) {
-    $hay = "$platform $kind $content"
+    $hay = "$platform $kind $content $uid"
     if ($hay.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
   }
   return $true
 }
 
 function Add-Row($ev) {
-  if (-not (Pass-Filter $ev.kind $ev.platform $ev.content)) { return }
+  if (-not (Pass-Filter $ev.kind $ev.platform $ev.content $ev.uid)) { return }
   $it = New-Object System.Windows.Forms.ListViewItem($ev.time)
   $it.SubItems.Add($ev.platform) | Out-Null
   $it.SubItems.Add($ev.kind) | Out-Null
+  $it.SubItems.Add($ev.uid) | Out-Null
   $it.SubItems.Add($ev.content) | Out-Null
   if ($KindColor.ContainsKey($ev.kind)) { $it.ForeColor = $KindColor[$ev.kind] }
   $list.Items.Add($it) | Out-Null
@@ -154,10 +156,11 @@ function Refresh-View {
   $start = [Math]::Max(0, $n - 3000)
   for ($i = $start; $i -lt $n; $i++) {
     $ev = $script:events[$i]
-    if (-not (Pass-Filter $ev.kind $ev.platform $ev.content)) { continue }
+    if (-not (Pass-Filter $ev.kind $ev.platform $ev.content $ev.uid)) { continue }
     $it = New-Object System.Windows.Forms.ListViewItem($ev.time)
     $it.SubItems.Add($ev.platform) | Out-Null
     $it.SubItems.Add($ev.kind) | Out-Null
+    $it.SubItems.Add($ev.uid) | Out-Null
     $it.SubItems.Add($ev.content) | Out-Null
     if ($KindColor.ContainsKey($ev.kind)) { $it.ForeColor = $KindColor[$ev.kind] }
     $list.Items.Add($it) | Out-Null
@@ -214,10 +217,14 @@ function Read-Feed {
         $time = [DateTimeOffset]::FromUnixTimeMilliseconds([long]($j.ts * 1000)).LocalDateTime.ToString('HH:mm:ss')
       } catch {}
     }
+    $uid = ''
+    if ($null -ne $j.uid) { $uid = [string]$j.uid }
+    elseif ($j.event -and $j.event.uid) { $uid = [string]$j.event.uid }
     $ev = [pscustomobject]@{
       time = $time
       platform = [string]$j.platform
       kind = [string]$j.kind
+      uid = $uid
       content = [string]$j.body
     }
     [void]$script:events.Add($ev)
