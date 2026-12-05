@@ -1,5 +1,7 @@
 # 弹幕采集器（Rust）
 
+[![CI](https://github.com/F31/danmaku/actions/workflows/ci.yml/badge.svg)](https://github.com/F31/danmaku/actions/workflows/ci.yml)
+
 把抖音 / B站 / YouTube / 视频号四个平台的弹幕与礼物采集、清洗、归一化后，
 统一转发给数字人桥（默认 `http://127.0.0.1:8795/api/danmaku`），或走本地 TTS 朗读。
 
