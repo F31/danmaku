@@ -103,8 +103,8 @@ reader 策略、以及用 mock DH 服务校验 `/api/danmaku` 请求体与节流
 推送 `v*` 标签即触发 Release 构建（Windows x86_64）：
 
 ```
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 产物 `danmaku-<tag>-windows-x86_64.zip` 含 `danmaku.exe`、`config.example.json`、
