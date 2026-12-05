@@ -10,7 +10,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -181,12 +181,15 @@ fn bridge_synth(client: &Client, base: &str, text: &str, timeout: u64) -> Result
     Ok(wav)
 }
 
+/// Run a child, killing it if it exceeds `timeout` (a hung PowerShell must not
+/// block the worker forever).
 #[cfg(windows)]
-fn spawn_powershell(
+fn run_powershell(
     exe: &std::path::Path,
     args: &[String],
     env: &[(&str, String)],
-) -> std::io::Result<std::process::ExitStatus> {
+    timeout: Duration,
+) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args)
@@ -196,15 +199,31 @@ fn spawn_powershell(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.status()
+    let mut child = cmd.spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "SAPI 合成超时",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(not(windows))]
-fn spawn_powershell(
+fn run_powershell(
     _exe: &std::path::Path,
     _args: &[String],
     _env: &[(&str, String)],
-) -> std::io::Result<std::process::ExitStatus> {
+    _timeout: Duration,
+) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Other,
         "SAPI is Windows-only",
@@ -227,11 +246,11 @@ fn sapi_synth(cfg: &EngineCfg, text: &str) -> Option<Vec<u8>> {
         args.push("-Voice".to_string());
         args.push(cfg.sapi_voice.clone());
     }
-    // shortcut: no subprocess timeout (std has none); a hung powershell blocks the worker.
-    let _ = spawn_powershell(
+    let _ = run_powershell(
         std::path::Path::new("powershell"),
         &args,
         &[("DANMAKU_TEXT", text.to_string())],
+        Duration::from_secs(cfg.timeout),
     );
     std::fs::read(&out).ok()
 }

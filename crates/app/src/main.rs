@@ -199,6 +199,26 @@ impl Shared {
     }
 
     fn apply_config(&self, cfg: Config) {
+        let conn_changed = {
+            let old = self.cfg.lock().unwrap();
+            old.douyin.enabled != cfg.douyin.enabled
+                || old.douyin.room_id != cfg.douyin.room_id
+                || old.douyin.ws_base != cfg.douyin.ws_base
+                || old.bilibili.enabled != cfg.bilibili.enabled
+                || old.bilibili.room_id != cfg.bilibili.room_id
+                || old.wechat.enabled != cfg.wechat.enabled
+                || old.wechat.cdp_port != cfg.wechat.cdp_port
+                || old.youtube.enabled != cfg.youtube.enabled
+                || old.youtube.video_id != cfg.youtube.video_id
+                || old.youtube.channel != cfg.youtube.channel
+        };
+        if conn_changed {
+            plain(
+                "[config] 平台连接配置已变化，重启朗读器后生效",
+                YELLOW,
+                "\n",
+            );
+        }
         {
             let mut p = self.policy.lock().unwrap();
             p.update_read(cfg.read.clone());
@@ -394,7 +414,13 @@ fn main() {
     };
     let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let config_path = base.join("config.json");
-    let mut cfg = Config::load(&config_path);
+    let mut cfg = match Config::try_load(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[warn] config.json 解析失败({e})，使用默认配置");
+            Config::default()
+        }
+    };
 
     let mut overrides = false;
     if let Some(r) = &args.douyin {
@@ -422,6 +448,44 @@ fn main() {
     }
 
     let _ = set_logfile(base.join("logs").join("reader.log"));
+    {
+        let mut parts: Vec<String> = Vec::new();
+        if cfg.douyin.enabled && !cfg.douyin.room_id.trim().is_empty() {
+            parts.push(format!("抖音:{}", cfg.douyin.room_id.trim()));
+        }
+        if cfg.bilibili.enabled && !cfg.bilibili.room_id.trim().is_empty() {
+            parts.push(format!("bilibili:{}", cfg.bilibili.room_id.trim()));
+        }
+        if cfg.wechat.enabled {
+            parts.push(format!("视频号:cdp:{}", cfg.wechat.cdp_port));
+        }
+        if cfg.youtube.enabled {
+            let t = if !cfg.youtube.video_id.trim().is_empty() {
+                cfg.youtube.video_id.trim()
+            } else {
+                cfg.youtube.channel.trim()
+            };
+            if !t.is_empty() {
+                parts.push(format!("YouTube:{t}"));
+            }
+        }
+        let list = if parts.is_empty() {
+            "(无)".to_string()
+        } else {
+            parts.join(" · ")
+        };
+        plain(&format!("平台: {list}"), "", "\n");
+        plain(
+            &format!(
+                "输出: {} · 语音引擎: {} · 音量 {:.0}%",
+                cfg.tts.output,
+                cfg.tts.provider,
+                cfg.tts.volume * 100.0
+            ),
+            "",
+            "\n",
+        );
+    }
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
