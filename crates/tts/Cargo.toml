@@ -1,0 +1,10 @@
+[package]
+name = "danmaku-tts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+danmaku-core = { path = "../core" }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }

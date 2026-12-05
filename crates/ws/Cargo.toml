@@ -1,0 +1,10 @@
+[package]
+name = "danmaku-ws"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.22"
+rand = "0.8"
+native-tls = "0.2"

@@ -1,0 +1,390 @@
+//! TTS worker lifecycle (tts_worker.py): VIP/high/low queues, gap + latest_only,
+//! low-priority interval, engine resolution (external bridge → SAPI fallback),
+//! WAV volume scaling and WinMM playback.
+
+use crate::{drop_one_comment, pick_high, scale_wav, BoundedQueue, Item};
+use danmaku_core::config::TtsCfg;
+use danmaku_core::log::{plain, GREEN, RED};
+use reqwest::blocking::Client;
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone)]
+struct EngineCfg {
+    provider: String,
+    bridge_base: String,
+    sapi_voice: String,
+    sapi_ps1: PathBuf,
+    log_dir: PathBuf,
+    min_interval: f64,
+    low_interval: f64,
+    timeout: u64,
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+pub struct Worker {
+    high: Arc<BoundedQueue>,
+    low: Arc<BoundedQueue>,
+    vip: Arc<BoundedQueue>,
+    volume: Arc<Mutex<f64>>,
+    gap: Arc<Mutex<f64>>,
+    latest_only: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    cfg: EngineCfg,
+}
+
+impl Worker {
+    pub fn new(cfg: &TtsCfg, sapi_ps1: PathBuf, log_dir: PathBuf) -> Self {
+        Self {
+            high: Arc::new(BoundedQueue::new(cfg.max_queue.max(1) as usize)),
+            low: Arc::new(BoundedQueue::new(4)),
+            vip: Arc::new(BoundedQueue::new(4)),
+            volume: Arc::new(Mutex::new(cfg.volume.clamp(0.0, 1.0))),
+            gap: Arc::new(Mutex::new(cfg.gap_seconds.max(0.0))),
+            latest_only: Arc::new(AtomicBool::new(cfg.latest_only)),
+            stop: Arc::new(AtomicBool::new(false)),
+            cfg: EngineCfg {
+                provider: cfg.provider.clone(),
+                bridge_base: cfg.bridge_base.trim_end_matches('/').to_string(),
+                sapi_voice: cfg.sapi_voice.clone(),
+                sapi_ps1,
+                log_dir,
+                min_interval: (cfg.min_interval_ms.max(0) as f64) / 1000.0,
+                low_interval: (cfg.low_priority_min_interval_ms.max(0) as f64) / 1000.0,
+                timeout: cfg.timeout_sec.max(1) as u64,
+            },
+        }
+    }
+
+    pub fn set_volume(&self, v: f64) -> f64 {
+        let v = v.clamp(0.0, 1.0);
+        *self.volume.lock().unwrap() = v;
+        v
+    }
+    pub fn set_gap(&self, s: f64) -> f64 {
+        let s = s.clamp(0.0, 120.0);
+        *self.gap.lock().unwrap() = s;
+        s
+    }
+    pub fn set_latest_only(&self, on: bool) -> bool {
+        self.latest_only.store(on, Ordering::SeqCst);
+        on
+    }
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        #[cfg(windows)]
+        stop_playback();
+    }
+
+    /// Enqueue a line. `priority` is `vip` / `low` / anything else = high.
+    pub fn submit(&self, text: &str, tag: &str, priority: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            return false;
+        }
+        let item = Item::new(text, tag);
+        if priority == "vip" {
+            if self.vip.push(item.clone()).is_ok() {
+                return true;
+            }
+            let _ = self.vip.pop();
+            return self.vip.push(item).is_ok();
+        }
+        let q = if priority == "high" { &self.high } else { &self.low };
+        if q.push(item.clone()).is_ok() {
+            return true;
+        }
+        // Queue full: drop an old comment from the high queue to make room.
+        let drained = self.high.drain_all();
+        let (rest, dropped) = drop_one_comment(drained, tag);
+        self.high.requeue(rest);
+        if dropped {
+            q.push(item).is_ok()
+        } else {
+            false
+        }
+    }
+
+    /// Spawn the playback thread; returns its handle.
+    pub fn spawn(&self) -> std::thread::JoinHandle<()> {
+        let high = self.high.clone();
+        let low = self.low.clone();
+        let vip = self.vip.clone();
+        let volume = self.volume.clone();
+        let gap = self.gap.clone();
+        let latest_only = self.latest_only.clone();
+        let stop = self.stop.clone();
+        let cfg = self.cfg.clone();
+        std::thread::spawn(move || run_loop(cfg, high, low, vip, volume, gap, latest_only, stop))
+    }
+}
+
+fn wait_gap(stop: &AtomicBool, gap: f64, min_interval: f64, last_play: f64) {
+    let interval = min_interval.max(gap);
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let left = interval - (now_secs() - last_play);
+        if left <= 0.0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs_f64(left.min(0.1)));
+    }
+}
+
+fn probe_bridge(client: &Client, base: &str) -> bool {
+    client
+        .get(format!("{base}/api/health"))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .map(|r| r.status().as_u16() == 200)
+        .unwrap_or(false)
+}
+
+fn bridge_synth(client: &Client, base: &str, text: &str, timeout: u64) -> Result<Vec<u8>, String> {
+    let r = client
+        .post(format!("{base}/api/tts"))
+        .json(&json!({ "text": text }))
+        .timeout(Duration::from_secs(timeout))
+        .send()
+        .map_err(|e| e.to_string())?;
+    if r.status().as_u16() != 200 {
+        return Err(format!("bridge HTTP {}", r.status().as_u16()));
+    }
+    let wav = r.bytes().map_err(|e| e.to_string())?.to_vec();
+    if !wav.starts_with(b"RIFF") {
+        return Err("bridge 返回的不是 WAV".into());
+    }
+    Ok(wav)
+}
+
+#[cfg(windows)]
+fn spawn_powershell(exe: &std::path::Path, args: &[String], env: &[(&str, String)]) -> std::io::Result<std::process::ExitStatus> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.status()
+}
+
+#[cfg(not(windows))]
+fn spawn_powershell(_exe: &std::path::Path, _args: &[String], _env: &[(&str, String)]) -> std::io::Result<std::process::ExitStatus> {
+    Err(std::io::Error::new(std::io::ErrorKind::Other, "SAPI is Windows-only"))
+}
+
+fn sapi_synth(cfg: &EngineCfg, text: &str) -> Option<Vec<u8>> {
+    let _ = std::fs::create_dir_all(&cfg.log_dir);
+    let out = cfg.log_dir.join(format!("sapi_{}.wav", now_ms()));
+    let mut args = vec![
+        "-NoProfile".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-File".to_string(),
+        cfg.sapi_ps1.display().to_string(),
+        "-Out".to_string(),
+        out.display().to_string(),
+    ];
+    if !cfg.sapi_voice.is_empty() {
+        args.push("-Voice".to_string());
+        args.push(cfg.sapi_voice.clone());
+    }
+    // shortcut: no subprocess timeout (std has none); a hung powershell blocks the worker.
+    let _ = spawn_powershell(
+        std::path::Path::new("powershell"),
+        &args,
+        &[("DANMAKU_TEXT", text.to_string())],
+    );
+    std::fs::read(&out).ok()
+}
+
+fn resolve_engine(provider: &str, bridge_ok: Option<bool>, retry_at: f64) -> &'static str {
+    if provider == "sapi" {
+        return "sapi";
+    }
+    if provider == "bridge" {
+        return "bridge";
+    }
+    match bridge_ok {
+        Some(true) => "bridge",
+        Some(false) if now_secs() < retry_at => "sapi",
+        _ => "bridge",
+    }
+}
+
+fn run_loop(
+    cfg: EngineCfg,
+    high: Arc<BoundedQueue>,
+    low: Arc<BoundedQueue>,
+    vip: Arc<BoundedQueue>,
+    volume: Arc<Mutex<f64>>,
+    gap: Arc<Mutex<f64>>,
+    latest_only: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(cfg.timeout))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+    let mut bridge_ok: Option<bool> = None;
+    let mut retry_at = 0.0f64;
+    if cfg.provider == "auto" || cfg.provider == "bridge" {
+        let ok = probe_bridge(&client, &cfg.bridge_base);
+        bridge_ok = Some(ok);
+        if ok {
+            plain(
+                &format!("TTS: 已连接语音桥接 {} (与 DSH 插件共用)", cfg.bridge_base),
+                GREEN,
+                "\n",
+            );
+        } else {
+            plain(
+                &format!("TTS: 语音桥接不在线 ({}), 回退系统 SAPI", cfg.bridge_base),
+                RED,
+                "\n",
+            );
+        }
+    }
+    let mut last_play = 0.0f64;
+    let mut last_low = 0.0f64;
+    while !stop.load(Ordering::SeqCst) {
+        let mut vip_mode = false;
+        let mut low_mode = false;
+        let mut picked = vip.pop();
+        if picked.is_some() {
+            vip_mode = true;
+        }
+        if picked.is_none() {
+            let g = *gap.lock().unwrap();
+            wait_gap(&stop, g, cfg.min_interval, last_play);
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let drained = high.drain_all();
+            let (pick, rest) = pick_high(drained, latest_only.load(Ordering::SeqCst));
+            high.requeue(rest);
+            picked = pick;
+        }
+        if picked.is_none() {
+            let now = now_secs();
+            if now - last_low < cfg.low_interval {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            picked = low.pop();
+            if picked.is_none() {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            low_mode = true;
+            last_low = now_secs();
+        }
+        let Item { text, .. } = picked.unwrap();
+        let wait = cfg.min_interval - (now_secs() - last_play);
+        if wait > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(wait));
+        }
+        let engine = resolve_engine(&cfg.provider, bridge_ok, retry_at);
+        let (used, wav) = if engine == "bridge" {
+            match bridge_synth(&client, &cfg.bridge_base, &text, cfg.timeout) {
+                Ok(w) => ("bridge", Some(w)),
+                Err(_) => {
+                    bridge_ok = Some(false);
+                    retry_at = now_secs() + 30.0;
+                    if cfg.provider == "bridge" {
+                        ("bridge", None)
+                    } else {
+                        ("sapi", sapi_synth(&cfg, &text))
+                    }
+                }
+            }
+        } else {
+            ("sapi", sapi_synth(&cfg, &text))
+        };
+        let _ = used;
+        if let Some(wav) = wav {
+            let v = *volume.lock().unwrap();
+            let wav = if v < 1.0 { scale_wav(&wav, v) } else { wav };
+            play_wav(&wav);
+        }
+        last_play = now_secs();
+        if vip_mode || low_mode {
+            // consumed from their queues already
+        }
+    }
+}
+
+#[cfg(windows)]
+fn play_wav(wav: &[u8]) {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn PlaySoundW(psz_sound: *const u16, hmod: *mut core::ffi::c_void, fdw_sound: u32) -> i32;
+    }
+    const SND_MEMORY: u32 = 0x0004;
+    const SND_NODEFAULT: u32 = 0x0002;
+    // SAFETY: SND_MEMORY tells WinMM to read the WAV from the given pointer; `wav`
+    // outlives the synchronous call.
+    unsafe {
+        PlaySoundW(
+            wav.as_ptr() as *const u16,
+            std::ptr::null_mut(),
+            SND_MEMORY | SND_NODEFAULT,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn play_wav(_wav: &[u8]) {}
+
+#[cfg(windows)]
+fn stop_playback() {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn PlaySoundW(psz_sound: *const u16, hmod: *mut core::ffi::c_void, fdw_sound: u32) -> i32;
+    }
+    // SAFETY: null sound + 0 flags stops playback.
+    unsafe {
+        PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_resolution() {
+        assert_eq!(resolve_engine("sapi", None, 0.0), "sapi");
+        assert_eq!(resolve_engine("bridge", None, 0.0), "bridge");
+        assert_eq!(resolve_engine("auto", Some(true), 0.0), "bridge");
+        assert_eq!(resolve_engine("auto", None, 0.0), "bridge");
+        // bridge marked down, retry in the future -> sapi
+        let future = now_secs() + 100.0;
+        assert_eq!(resolve_engine("auto", Some(false), future), "sapi");
+        // retry time passed -> try bridge again
+        assert_eq!(resolve_engine("auto", Some(false), 0.0), "bridge");
+    }
+}

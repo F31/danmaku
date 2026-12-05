@@ -1,0 +1,21 @@
+[package]
+name = "danmaku-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "danmaku"
+path = "src/main.rs"
+
+[dependencies]
+danmaku-core = { path = "../core" }
+danmaku-douyin = { path = "../douyin" }
+danmaku-youtube = { path = "../youtube" }
+danmaku-wechat = { path = "../wechat" }
+danmaku-bilibili = { path = "../bilibili" }
+danmaku-tts = { path = "../tts" }
+danmaku-reader = { path = "../reader" }
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
