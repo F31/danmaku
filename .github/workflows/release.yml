@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release -p danmaku-app
+
+      - name: Stage package
+        shell: pwsh
+        run: |
+          $dist = "dist"
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          Copy-Item target/release/danmaku.exe $dist
+          Copy-Item config.example.json, sapi_tts.ps1, README.md, LICENSE, NOTICE $dist
+          Copy-Item docs, scripts, bin -Destination $dist -Recurse
+          Remove-Item "$dist/scripts/legacy" -Recurse -Force -ErrorAction SilentlyContinue
+          $zip = "danmaku-${{ github.ref_name }}-windows-x86_64.zip"
+          Compress-Archive -Path "$dist/*" -DestinationPath $zip -Force
+          Get-ChildItem $zip | Select-Object Name, Length
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: danmaku-${{ github.ref_name }}-windows-x86_64.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true
