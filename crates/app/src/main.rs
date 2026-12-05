@@ -322,9 +322,76 @@ fn console_loop(shared: Arc<Shared>, base: PathBuf) {
     }
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(attrs: *mut core::ffi::c_void, initial_owner: i32, name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+#[cfg(windows)]
+struct SingleInstance {
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl SingleInstance {
+    /// Acquire a per-session named mutex; `None` means another instance owns it.
+    fn acquire(name: &str) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = std::ffi::OsStr::new(name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, wide.as_ptr()) };
+        if handle == 0 {
+            return Some(SingleInstance { handle: 0 }); // creation failed; don't block
+        }
+        if unsafe { GetLastError() } == 183 {
+            // ERROR_ALREADY_EXISTS
+            unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(SingleInstance { handle })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe { CloseHandle(self.handle) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct SingleInstance;
+
+#[cfg(not(windows))]
+impl SingleInstance {
+    fn acquire(_name: &str) -> Option<Self> {
+        Some(SingleInstance)
+    }
+}
+
 fn main() {
     let args = Args::parse();
     let _ = args.no_tray; // tray stays a PowerShell shell (ADR-002)
+
+    // One daemon per session (--test is a one-shot, allowed alongside a running daemon).
+    let _instance = if args.test.is_none() {
+        match SingleInstance::acquire("Local\\danmaku_single_instance") {
+            Some(g) => Some(g),
+            None => {
+                eprintln!("另一个 danmaku 实例已在运行，退出。");
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let config_path = base.join("config.json");
     let mut cfg = Config::load(&config_path);
@@ -356,6 +423,12 @@ fn main() {
 
     let _ = set_logfile(base.join("logs").join("reader.log"));
     let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        let _ = ctrlc::set_handler(move || {
+            stop.store(true, Ordering::SeqCst);
+        });
+    }
     let sapi_ps1 = base.join("sapi_tts.ps1");
     let log_dir = base.join("logs");
 
@@ -384,6 +457,7 @@ fn main() {
     ));
 
     let mut started = 0;
+    let mut handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
     if cfg.douyin.enabled && !cfg.douyin.room_id.trim().is_empty() {
         let client = DouyinClient::new(
             cfg.douyin.room_id.clone(),
@@ -392,9 +466,9 @@ fn main() {
             stop.clone(),
         );
         let s = shared.clone();
-        std::thread::spawn(move || {
+        handles.push(std::thread::spawn(move || {
             client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-        });
+        }));
         started += 1;
     }
     if cfg.bilibili.enabled && !cfg.bilibili.room_id.trim().is_empty() {
@@ -404,17 +478,17 @@ fn main() {
             stop.clone(),
         );
         let s = shared.clone();
-        std::thread::spawn(move || {
+        handles.push(std::thread::spawn(move || {
             client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-        });
+        }));
         started += 1;
     }
     if cfg.wechat.enabled {
         let client = WechatClient::new(cfg.wechat.clone(), cfg.debug, stop.clone());
         let s = shared.clone();
-        std::thread::spawn(move || {
+        handles.push(std::thread::spawn(move || {
             client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-        });
+        }));
         started += 1;
     }
     if cfg.youtube.enabled {
@@ -426,9 +500,9 @@ fn main() {
         if !target.trim().is_empty() {
             let client = YouTubeClient::new(&target, cfg.youtube.clone(), stop.clone());
             let s = shared.clone();
-            std::thread::spawn(move || {
+            handles.push(std::thread::spawn(move || {
                 client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-            });
+            }));
             started += 1;
         }
     }
@@ -476,6 +550,9 @@ fn main() {
         std::thread::sleep(Duration::from_millis(200));
     }
     stop.store(true, Ordering::SeqCst);
+    for h in handles {
+        let _ = h.join();
+    }
     if let Some(w) = &shared.worker {
         w.shutdown();
     }

@@ -4,7 +4,12 @@
 use regex::Regex;
 use std::fs::File;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+
+/// Rotate the mirrored log at this size; keep `LOG_KEEP` numbered backups.
+const LOG_MAX_BYTES: u64 = 20 * 1024 * 1024;
+const LOG_KEEP: usize = 3;
 
 pub const RESET: &str = "\x1b[0m";
 pub const DIM: &str = "\x1b[2m";
@@ -33,6 +38,7 @@ fn ansi_re() -> &'static Regex {
 }
 
 static LOG_FILE: Mutex<Option<File>> = Mutex::new(None);
+static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 fn now_hms() -> String {
     chrono::Local::now().format("%H:%M:%S").to_string()
@@ -54,6 +60,7 @@ pub fn set_logfile(path: impl AsRef<std::path::Path>) -> bool {
         .open(p)
     {
         Ok(f) => {
+            *LOG_PATH.lock().unwrap() = Some(p.to_path_buf());
             *LOG_FILE.lock().unwrap() = Some(f);
             mirror(&format!("===== 朗读器启动 {} =====", now_full()));
             true
@@ -65,14 +72,53 @@ pub fn set_logfile(path: impl AsRef<std::path::Path>) -> bool {
     }
 }
 
+fn rotate(path: &Path) {
+    let p = |i: usize| -> PathBuf {
+        if i == 0 {
+            path.to_path_buf()
+        } else {
+            PathBuf::from(format!("{}.{}", path.display(), i))
+        }
+    };
+    let _ = std::fs::remove_file(p(LOG_KEEP));
+    for i in (1..LOG_KEEP).rev() {
+        let _ = std::fs::rename(p(i), p(i + 1));
+    }
+    if path.exists() {
+        let _ = std::fs::rename(path, p(1));
+    }
+}
+
 fn mirror(msg: &str) {
+    let clean = ansi_re().replace_all(msg, "");
+    let line = format!("{} {}\n", now_hms(), clean);
     let mut guard = match LOG_FILE.lock() {
         Ok(g) => g,
         Err(_) => return,
     };
+    if guard.is_none() {
+        return;
+    }
+    let size = guard
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if size + line.len() as u64 > LOG_MAX_BYTES {
+        if let Some(path) = LOG_PATH.lock().ok().and_then(|p| p.clone()) {
+            *guard = None; // close before renaming (Windows)
+            rotate(&path);
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                *guard = Some(f);
+            }
+        }
+    }
     if let Some(f) = guard.as_mut() {
-        let clean = ansi_re().replace_all(msg, "");
-        let _ = writeln!(f, "{} {}", now_hms(), clean);
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
@@ -160,5 +206,19 @@ mod tests {
     fn ansi_stripped_for_file() {
         let clean = ansi_re().replace_all("\x1b[90m12:00:00\x1b[0m hi", "");
         assert_eq!(clean, "12:00:00 hi");
+    }
+
+    #[test]
+    fn rotation_shifts_numbered_backups() {
+        let dir = std::env::temp_dir().join(format!("dm_logrot_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("x.log");
+        std::fs::write(&p, b"current").unwrap();
+        std::fs::write(dir.join("x.log.1"), b"older").unwrap();
+        rotate(&p);
+        assert!(!p.exists());
+        assert_eq!(std::fs::read(dir.join("x.log.1")).unwrap(), b"current");
+        assert_eq!(std::fs::read(dir.join("x.log.2")).unwrap(), b"older");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

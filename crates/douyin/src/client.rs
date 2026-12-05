@@ -194,10 +194,16 @@ pub fn ensure_service(root: &Path, http_base: &str, exe_rel: &str) -> Result<boo
     }
     let log_dir = root.join("logs");
     std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+    let log_path = log_dir.join("douyinLive.log");
+    if let Ok(m) = std::fs::metadata(&log_path) {
+        if m.len() > 20 * 1024 * 1024 {
+            let _ = std::fs::rename(&log_path, log_dir.join("douyinLive.log.1"));
+        }
+    }
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_dir.join("douyinLive.log"))
+        .open(&log_path)
         .map_err(|e| e.to_string())?;
     let cwd = exe.parent().unwrap_or(root).to_path_buf();
     spawn_hidden(&exe, &cwd, log).map_err(|e| e.to_string())?;
@@ -231,6 +237,7 @@ pub struct DouyinClient {
     pub root: PathBuf,
     pub stall_sec: i64,
     stop: Arc<AtomicBool>,
+    spawned: bool,
 }
 
 impl DouyinClient {
@@ -247,6 +254,7 @@ impl DouyinClient {
             root,
             stall_sec,
             stop,
+            spawned: false,
         }
     }
 
@@ -274,7 +282,15 @@ impl DouyinClient {
     }
 
     /// Blocking run loop; `sink` receives normalized events. Returns when stopped.
-    pub fn run(mut self, mut sink: impl FnMut(EventData)) {
+    pub fn run(mut self, sink: impl FnMut(EventData)) {
+        self.run_inner(sink);
+        // Reap the collector only if this process started it (not a shared instance).
+        if self.spawned {
+            kill_service();
+        }
+    }
+
+    fn run_inner(&mut self, mut sink: impl FnMut(EventData)) {
         if !self.cfg.auto_start {
             probe_status(&self.http_base(), &self.room_id);
         }
@@ -282,14 +298,17 @@ impl DouyinClient {
         while !self.stopped() {
             if self.cfg.auto_start {
                 match ensure_service(&self.root, &self.http_base(), "bin/douyinLive.exe") {
-                    Ok(true) => platform_log(
-                        "抖音",
-                        "已自动拉起 douyinLive 服务 (独立实例)",
-                        true,
-                        false,
-                        false,
-                        false,
-                    ),
+                    Ok(true) => {
+                        self.spawned = true;
+                        platform_log(
+                            "抖音",
+                            "已自动拉起 douyinLive 服务 (独立实例)",
+                            true,
+                            false,
+                            false,
+                            false,
+                        );
+                    }
                     Ok(false) => {}
                     Err(e) => platform_log(
                         "抖音",
