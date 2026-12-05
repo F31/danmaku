@@ -12,7 +12,7 @@ Keep every unit naming the same thing the same way. Add as units bring new terms
 | 视频号 / WeChat Channels | CDP DOM scraped chat | `Platform::WeChat` (wire: `"视频号"`) |
 | 数字人 / dh | digital-human bridge :8795 | `DhBridge` / `POST /api/danmaku` |
 | 语音桥 / bridge | TTS bridge :8765 | `TtsBridge` / `POST /api/tts` |
-| OmniVoice | external TTS engine :9877 | external |
+| OmniVoice | optional example TTS engine behind the bridge (not required) | external |
 | SAPI | Windows System.Speech fallback | `SapiEngine` |
 | 打赏者 / gifter | viewer who sent a gift; becomes VIP for a TTL | `VipRegistry` |
 | 连击 / combo | repeated gift events merged by group id | `GiftAggregator` |

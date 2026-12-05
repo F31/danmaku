@@ -18,6 +18,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 struct EngineCfg {
     provider: String,
     bridge_base: String,
+    tts_path: String,
+    health_path: String,
+    engine_health: String,
     sapi_voice: String,
     sapi_ps1: PathBuf,
     log_dir: PathBuf,
@@ -64,6 +67,9 @@ impl Worker {
             cfg: EngineCfg {
                 provider: cfg.provider.clone(),
                 bridge_base: cfg.bridge_base.trim_end_matches('/').to_string(),
+                tts_path: cfg.bridge_tts_path.clone(),
+                health_path: cfg.bridge_health_path.clone(),
+                engine_health: cfg.engine_health.trim().to_string(),
                 sapi_voice: cfg.sapi_voice.clone(),
                 sapi_ps1,
                 log_dir,
@@ -155,18 +161,40 @@ fn wait_gap(stop: &AtomicBool, gap: f64, min_interval: f64, last_play: f64) {
     }
 }
 
-fn probe_bridge(client: &Client, base: &str) -> bool {
+fn join_path(base: &str, path: &str) -> String {
+    let p = path.trim();
+    if p.is_empty() {
+        base.to_string()
+    } else if p.starts_with('/') {
+        format!("{base}{p}")
+    } else {
+        format!("{base}/{p}")
+    }
+}
+
+fn probe_bridge(client: &Client, base: &str, health_path: &str, engine_health: &str) -> bool {
+    let url = if engine_health.is_empty() {
+        join_path(base, health_path)
+    } else {
+        engine_health.to_string()
+    };
     client
-        .get(format!("{base}/api/health"))
+        .get(url)
         .timeout(Duration::from_secs(3))
         .send()
         .map(|r| r.status().as_u16() == 200)
         .unwrap_or(false)
 }
 
-fn bridge_synth(client: &Client, base: &str, text: &str, timeout: u64) -> Result<Vec<u8>, String> {
+fn bridge_synth(
+    client: &Client,
+    base: &str,
+    tts_path: &str,
+    text: &str,
+    timeout: u64,
+) -> Result<Vec<u8>, String> {
     let r = client
-        .post(format!("{base}/api/tts"))
+        .post(join_path(base, tts_path))
         .json(&json!({ "text": text }))
         .timeout(Duration::from_secs(timeout))
         .send()
@@ -287,7 +315,12 @@ fn run_loop(
     let mut bridge_ok: Option<bool> = None;
     let mut retry_at = 0.0f64;
     if cfg.provider == "auto" || cfg.provider == "bridge" {
-        let ok = probe_bridge(&client, &cfg.bridge_base);
+        let ok = probe_bridge(
+            &client,
+            &cfg.bridge_base,
+            &cfg.health_path,
+            &cfg.engine_health,
+        );
         bridge_ok = Some(ok);
         if ok {
             plain(
@@ -344,7 +377,7 @@ fn run_loop(
         }
         let engine = resolve_engine(&cfg.provider, bridge_ok, retry_at);
         let (used, wav) = if engine == "bridge" {
-            match bridge_synth(&client, &cfg.bridge_base, &text, cfg.timeout) {
+            match bridge_synth(&client, &cfg.bridge_base, &cfg.tts_path, &text, cfg.timeout) {
                 Ok(w) => ("bridge", Some(w)),
                 Err(_) => {
                     bridge_ok = Some(false);

@@ -638,6 +638,11 @@ impl Policy {
         self.combo_wait = (read.gift_combo_wait_ms as f64 / 1000.0).max(0.3);
         self.read = read;
     }
+
+    /// Drop pending Douyin combo state (used when the room changes).
+    pub fn clear_douyin(&mut self) {
+        self.dy.clear();
+    }
 }
 
 fn nil_or_empty(s: &str) -> &str {
@@ -682,6 +687,9 @@ impl DhThrottle {
     }
     pub fn set_interval(&mut self, secs: f64) {
         self.interval = secs;
+    }
+    pub fn clear_platform(&mut self, platform: &str) {
+        self.pen.retain(|e| e.0 != platform);
     }
     pub fn next_ready(&mut self, now: f64) -> Option<Action> {
         if self.pen.is_empty() || now - self.last < self.interval {

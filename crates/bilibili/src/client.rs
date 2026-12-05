@@ -17,7 +17,7 @@ use reqwest::cookie::Jar;
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -71,9 +71,15 @@ pub fn extract_32hex(s: &str) -> String {
     String::new()
 }
 
+enum End {
+    Stop,
+    Reconnect,
+}
+
 pub struct BilibiliClient {
-    pub room_input: String,
+    room_input: Arc<RwLock<String>>,
     stop: Arc<AtomicBool>,
+    reconnect: Arc<AtomicBool>,
     client: Client,
     jar: Arc<Jar>,
     room_id: i64,
@@ -87,7 +93,12 @@ pub struct BilibiliClient {
 }
 
 impl BilibiliClient {
-    pub fn new(room_input: impl Into<String>, cfg: BilibiliCfg, stop: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        room_input: Arc<RwLock<String>>,
+        cfg: BilibiliCfg,
+        stop: Arc<AtomicBool>,
+        reconnect: Arc<AtomicBool>,
+    ) -> Self {
         let jar = Arc::new(Jar::default());
         if !cfg.cookie.trim().is_empty() {
             for base in [
@@ -116,8 +127,9 @@ impl BilibiliClient {
         let combo_wait = (cfg.combo_wait_ms as f64 / 1000.0).max(0.3);
         let retry_sec = cfg.retry_sec.max(5);
         Self {
-            room_input: room_input.into(),
+            room_input,
             stop,
+            reconnect,
             client,
             jar,
             room_id: 0,
@@ -133,6 +145,13 @@ impl BilibiliClient {
 
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    fn room_input(&self) -> String {
+        self.room_input
+            .read()
+            .map(|g| g.trim().to_string())
+            .unwrap_or_default()
     }
 
     fn wait_or_stop(&self, secs: f64) -> bool {
@@ -274,7 +293,7 @@ impl BilibiliClient {
     fn resolve_room(&mut self) -> Result<(), String> {
         let url = format!(
             "https://api.live.bilibili.com/room/v1/Room/room_init?id={}",
-            self.room_input
+            self.room_input()
         );
         let j = self.http_json(&url)?;
         let code = as_i64(j.get("code"), -1);
@@ -391,7 +410,17 @@ impl BilibiliClient {
             }
             self.offline_notified = false;
             match self.session(&mut sink) {
-                Ok(()) => {}
+                Ok(End::Reconnect) => {
+                    self.log(
+                        "检测到直播间切换，重新解析并连接…",
+                        true,
+                        false,
+                        false,
+                        false,
+                    );
+                    continue;
+                }
+                Ok(End::Stop) => {}
                 Err(WsError::Closed(e)) => {
                     self.log(&format!("WS 断开: {e}"), false, true, false, false)
                 }
@@ -413,7 +442,7 @@ impl BilibiliClient {
         }
     }
 
-    fn session(&mut self, sink: &mut impl FnMut(EventData)) -> Result<(), WsError> {
+    fn session(&mut self, sink: &mut impl FnMut(EventData)) -> Result<End, WsError> {
         let (token, hosts) = self.get_danmu_info().map_err(WsError::Closed)?;
         let host0 = hosts.first().cloned().unwrap_or(Value::Null);
         let host = {
@@ -462,11 +491,14 @@ impl BilibiliClient {
         &mut self,
         ws: &mut WsClient,
         sink: &mut impl FnMut(EventData),
-    ) -> Result<(), WsError> {
+    ) -> Result<End, WsError> {
         let mut last_hb = Instant::now();
         loop {
             if self.stopped() {
-                return Ok(());
+                return Ok(End::Stop);
+            }
+            if self.reconnect.swap(false, Ordering::SeqCst) {
+                return Ok(End::Reconnect);
             }
             if last_hb.elapsed() >= Duration::from_secs(30) {
                 ws.send_binary(&pack(OP_HEARTBEAT, b"[object Object]", 1, 1))?;

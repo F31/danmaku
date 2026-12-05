@@ -105,6 +105,29 @@ if ($h) {
        ' —— tts=false 只是懒加载，第一条语音会触发加载）')
 }
 
+# 记录本次由本栈拉起的服务 PID（供托盘退出时停止；两个都原本就在跑则不记录）
+if (-not ($bridgeUp -and $omniUp)) {
+  $pids = @()
+  foreach ($port in @(8765, $omniPort)) {
+    try {
+      foreach ($conn in (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) {
+        $proc = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
+        $pname = if ($proc) { [string]$proc.ProcessName } else { '' }
+        if ($pname -and ($pname -notin @('svchost','wslrelay','vmmemWSL','vmmem','System','Idle'))) {
+          $pids += [int]$conn.OwningProcess
+        }
+      }
+    } catch {}
+  }
+  $pids = $pids | Select-Object -Unique
+  if ($pids.Count -gt 0) {
+    $logDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'logs'
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    [IO.File]::WriteAllLines((Join-Path $logDir 'voice.pids'), ($pids | ForEach-Object { [string]$_ }), (New-Object System.Text.UTF8Encoding($false)))
+    Say ('  已记录本栈启动的服务 PID: ' + ($pids -join ', ') + '（托盘退出时一并停止）') DarkGray
+  }
+}
+
 Say ''
 if ($h -and $omniNow) {
   Say '  完成：现在打开 DSH 说话/开着语音朗读插件即可出声。' Green

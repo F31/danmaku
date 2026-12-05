@@ -2,6 +2,8 @@
 //! connectors, route their events through the policy, and forward to the
 //! digital-human bridge and/or local TTS. Mirrors reader.py main/wiring.
 
+mod event_hub;
+
 use clap::Parser;
 use danmaku_bilibili::BilibiliClient;
 use danmaku_core::config::{Config, ConfigWatcher};
@@ -13,18 +15,22 @@ use danmaku_reader::{Action, DhThrottle, Policy};
 use danmaku_tts::Worker;
 use danmaku_wechat::WechatClient;
 use danmaku_youtube::YouTubeClient;
+use event_hub::EventHub;
 use reqwest::blocking::Client;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Parser, Debug)]
 #[command(name = "danmaku", version, about = "弹幕采集器 (Rust)")]
 struct Args {
     #[arg(long = "no-tray")]
     no_tray: bool,
+    /// Tray-managed mode: exit when the tray heartbeat goes stale.
+    #[arg(long)]
+    managed: bool,
     #[arg(long = "print-only")]
     print_only: bool,
     #[arg(long = "test")]
@@ -37,6 +43,24 @@ struct Args {
     bili: Option<String>,
     #[arg(long)]
     yt: Option<String>,
+}
+
+/// Tray heartbeat watchdog thresholds (seconds).
+const MANAGED_GRACE_SECS: f64 = 30.0;
+const HEARTBEAT_STALE_SECS: f64 = 15.0;
+
+fn heartbeat_age_secs(path: &Path) -> f64 {
+    match std::fs::metadata(path).and_then(|m| m.modified()) {
+        Ok(t) => SystemTime::now()
+            .duration_since(t)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0),
+        Err(_) => f64::INFINITY,
+    }
+}
+
+fn should_stop_managed(managed: bool, heartbeat_age: f64, uptime: f64) -> bool {
+    managed && uptime >= MANAGED_GRACE_SECS && heartbeat_age > HEARTBEAT_STALE_SECS
 }
 
 fn now_secs() -> f64 {
@@ -58,17 +82,28 @@ struct Shared {
     worker: Option<Arc<Worker>>,
     cfg: Mutex<Config>,
     stop: Arc<AtomicBool>,
+    douyin_room: Arc<RwLock<String>>,
+    douyin_reconnect: Arc<AtomicBool>,
+    bilibili_room: Arc<RwLock<String>>,
+    bilibili_reconnect: Arc<AtomicBool>,
     client: Client,
     dh_idle: AtomicBool,
     print_only: bool,
+    events: Option<Arc<EventHub>>,
 }
 
 impl Shared {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         cfg: Config,
         worker: Option<Arc<Worker>>,
         stop: Arc<AtomicBool>,
         print_only: bool,
+        douyin_room: Arc<RwLock<String>>,
+        douyin_reconnect: Arc<AtomicBool>,
+        bilibili_room: Arc<RwLock<String>>,
+        bilibili_reconnect: Arc<AtomicBool>,
+        events: Option<Arc<EventHub>>,
     ) -> Self {
         let policy = Policy::new(cfg.read.clone(), cfg.debug);
         let interval = (cfg.tts.dh_min_interval_ms as f64 / 1000.0).max(0.0);
@@ -83,9 +118,14 @@ impl Shared {
             worker,
             cfg: Mutex::new(cfg),
             stop,
+            douyin_room,
+            douyin_reconnect,
+            bilibili_room,
+            bilibili_reconnect,
             client,
             dh_idle: AtomicBool::new(false),
             print_only,
+            events,
         }
     }
 
@@ -126,6 +166,18 @@ impl Shared {
     fn dispatch(&self, platform: Platform, event: &Event) {
         let (kind, body) = describe_event(event);
         danmaku_core::log::event_line(platform.as_str(), "", &kind, &body);
+        if let Some(hub) = &self.events {
+            let ev = serde_json::to_value(event).unwrap_or(Value::Null);
+            let line = json!({
+                "ts": now_secs(),
+                "platform": platform.as_str(),
+                "kind": kind,
+                "body": body,
+                "event": ev,
+            })
+            .to_string();
+            hub.publish(&line);
+        }
         let actions = {
             let mut p = self.policy.lock().unwrap();
             p.handle(platform, event, now_secs())
@@ -199,22 +251,58 @@ impl Shared {
     }
 
     fn apply_config(&self, cfg: Config) {
-        let conn_changed = {
+        let (dy_room_changed, bili_room_changed, structural_changed) = {
             let old = self.cfg.lock().unwrap();
-            old.douyin.enabled != cfg.douyin.enabled
-                || old.douyin.room_id != cfg.douyin.room_id
+            let dy = old.douyin.enabled
+                && cfg.douyin.enabled
+                && old.douyin.room_id != cfg.douyin.room_id;
+            let bili = old.bilibili.enabled
+                && cfg.bilibili.enabled
+                && old.bilibili.room_id != cfg.bilibili.room_id;
+            let structural = old.douyin.enabled != cfg.douyin.enabled
                 || old.douyin.ws_base != cfg.douyin.ws_base
                 || old.bilibili.enabled != cfg.bilibili.enabled
-                || old.bilibili.room_id != cfg.bilibili.room_id
                 || old.wechat.enabled != cfg.wechat.enabled
                 || old.wechat.cdp_port != cfg.wechat.cdp_port
                 || old.youtube.enabled != cfg.youtube.enabled
                 || old.youtube.video_id != cfg.youtube.video_id
-                || old.youtube.channel != cfg.youtube.channel
+                || old.youtube.channel != cfg.youtube.channel;
+            (dy, bili, structural)
         };
-        if conn_changed {
+        if dy_room_changed {
+            if let Ok(mut r) = self.douyin_room.write() {
+                *r = cfg.douyin.room_id.clone();
+            }
+            self.douyin_reconnect.store(true, Ordering::SeqCst);
+            self.policy.lock().unwrap().clear_douyin();
+            self.dh.lock().unwrap().clear_platform("抖音");
             plain(
-                "[config] 平台连接配置已变化，重启朗读器后生效",
+                &format!(
+                    "[config] 抖音直播间切换为 {}，正在热重连…",
+                    cfg.douyin.room_id
+                ),
+                "",
+                "\n",
+            );
+        }
+        if bili_room_changed {
+            if let Ok(mut r) = self.bilibili_room.write() {
+                *r = cfg.bilibili.room_id.clone();
+            }
+            self.bilibili_reconnect.store(true, Ordering::SeqCst);
+            self.dh.lock().unwrap().clear_platform("bilibili");
+            plain(
+                &format!(
+                    "[config] B站直播间切换为 {}，正在热重连…",
+                    cfg.bilibili.room_id
+                ),
+                "",
+                "\n",
+            );
+        }
+        if structural_changed {
+            plain(
+                "[config] 平台启用/端口等结构配置变化，重启朗读器后生效",
                 YELLOW,
                 "\n",
             );
@@ -294,8 +382,22 @@ fn console_loop(shared: Arc<Shared>, base: PathBuf) {
         let on = |v: &str| matches!(v, "on" | "1" | "true" | "开");
         match parts[0].as_str() {
             "help" | "?" => println!(
-                "指令: vol <0-100> | gap <秒> | latest on|off | read <comments|gifts|joins|follows|likes|guards|superchats> on|off | quit"
+                "指令: room <抖音房号> | biliroom <B站房号> | vol <0-100> | gap <秒> | latest on|off | read <comments|gifts|joins|follows|likes|guards|superchats> on|off | quit"
             ),
+            "room" => {
+                if let Some(v) = parts.get(1) {
+                    let id = v.clone();
+                    shared.update(&base, |c| c.douyin.room_id = id.clone());
+                    println!("抖音直播间 → {id}（热重连）");
+                }
+            }
+            "biliroom" => {
+                if let Some(v) = parts.get(1) {
+                    let id = v.clone();
+                    shared.update(&base, |c| c.bilibili.room_id = id.clone());
+                    println!("B站直播间 → {id}（热重连）");
+                }
+            }
             "vol" | "volume" => {
                 if let Some(v) = parts.get(1).and_then(|x| x.parse::<f64>().ok()) {
                     let v = (v / 100.0).clamp(0.0, 1.0);
@@ -486,6 +588,27 @@ fn main() {
             "\n",
         );
     }
+    let events = if cfg.ui.event_enabled && args.test.is_none() {
+        match EventHub::start(cfg.ui.event_port) {
+            Some(h) => {
+                plain(&format!("事件流 127.0.0.1:{}", h.port()), "", "\n");
+                Some(h)
+            }
+            None => {
+                plain(
+                    &format!(
+                        "[warn] 事件流端口 {} 绑定失败（可能被占用）",
+                        cfg.ui.event_port
+                    ),
+                    YELLOW,
+                    "\n",
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
@@ -513,21 +636,31 @@ fn main() {
         let _ = w.spawn();
         Some(w)
     };
+    let douyin_room = Arc::new(RwLock::new(cfg.douyin.room_id.clone()));
+    let douyin_reconnect = Arc::new(AtomicBool::new(false));
+    let bilibili_room = Arc::new(RwLock::new(cfg.bilibili.room_id.clone()));
+    let bilibili_reconnect = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Shared::new(
         cfg.clone(),
         worker,
         stop.clone(),
         args.print_only,
+        douyin_room.clone(),
+        douyin_reconnect.clone(),
+        bilibili_room.clone(),
+        bilibili_reconnect.clone(),
+        events.clone(),
     ));
 
     let mut started = 0;
     let mut handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
     if cfg.douyin.enabled && !cfg.douyin.room_id.trim().is_empty() {
         let client = DouyinClient::new(
-            cfg.douyin.room_id.clone(),
+            douyin_room.clone(),
             cfg.douyin.clone(),
             base.clone(),
             stop.clone(),
+            douyin_reconnect.clone(),
         );
         let s = shared.clone();
         handles.push(std::thread::spawn(move || {
@@ -537,9 +670,10 @@ fn main() {
     }
     if cfg.bilibili.enabled && !cfg.bilibili.room_id.trim().is_empty() {
         let client = BilibiliClient::new(
-            cfg.bilibili.room_id.clone(),
+            bilibili_room.clone(),
             cfg.bilibili.clone(),
             stop.clone(),
+            bilibili_reconnect.clone(),
         );
         let s = shared.clone();
         handles.push(std::thread::spawn(move || {
@@ -605,11 +739,26 @@ fn main() {
 
     let quit = base.join("logs").join(".tray-quit");
     let _ = std::fs::remove_file(&quit); // drop a stale sentinel so startup doesn't exit
+    let hb_path = base.join("logs").join(".tray-heartbeat");
+    let started = Instant::now();
+    let mut last_hb_check = Instant::now();
     while !stop.load(Ordering::SeqCst) {
         shared.tick();
         if quit.exists() {
             let _ = std::fs::remove_file(&quit);
             break;
+        }
+        if args.managed && last_hb_check.elapsed() >= Duration::from_secs(3) {
+            last_hb_check = Instant::now();
+            let age = heartbeat_age_secs(&hb_path);
+            if should_stop_managed(true, age, started.elapsed().as_secs_f64()) {
+                plain(
+                    "[managed] 托盘心跳丢失，按托管模式停止采集与朗读",
+                    YELLOW,
+                    "\n",
+                );
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -619,6 +768,9 @@ fn main() {
     }
     if let Some(w) = &shared.worker {
         w.shutdown();
+    }
+    if let Some(h) = &shared.events {
+        h.shutdown();
     }
 }
 
@@ -708,7 +860,20 @@ mod tests {
             None,
             Arc::new(AtomicBool::new(false)),
             false,
+            Arc::new(RwLock::new(String::new())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(RwLock::new(String::new())),
+            Arc::new(AtomicBool::new(false)),
+            None,
         ))
+    }
+
+    #[test]
+    fn managed_watchdog_thresholds() {
+        assert!(!should_stop_managed(false, 9999.0, 9999.0));
+        assert!(!should_stop_managed(true, 5.0, 100.0)); // heartbeat fresh
+        assert!(!should_stop_managed(true, 99.0, 10.0)); // still in startup grace
+        assert!(should_stop_managed(true, 20.0, 31.0)); // stale after grace
     }
 
     #[test]

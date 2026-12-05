@@ -17,7 +17,24 @@ pub struct Config {
     pub youtube: YoutubeCfg,
     pub tts: TtsCfg,
     pub read: ReadCfg,
+    pub ui: UiCfg,
     pub debug: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiCfg {
+    /// Local structured-event stream port (bound to 127.0.0.1).
+    pub event_port: u16,
+    pub event_enabled: bool,
+}
+impl Default for UiCfg {
+    fn default() -> Self {
+        Self {
+            event_port: 8796,
+            event_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,7 +146,11 @@ pub struct TtsCfg {
     pub output: String,
     pub dh_url: String,
     pub dh_min_interval_ms: i64,
-    pub omnivoice_base: String,
+    /// Generic HTTP TTS bridge contract (any engine behind it returning WAV).
+    pub bridge_tts_path: String,
+    pub bridge_health_path: String,
+    /// Optional full URL for an extra engine health check (empty = skip).
+    pub engine_health: String,
 }
 impl Default for TtsCfg {
     fn default() -> Self {
@@ -147,7 +168,9 @@ impl Default for TtsCfg {
             output: "dh".into(),
             dh_url: "http://127.0.0.1:8795".into(),
             dh_min_interval_ms: 10000,
-            omnivoice_base: String::new(),
+            bridge_tts_path: "/api/tts".into(),
+            bridge_health_path: "/api/health".into(),
+            engine_health: String::new(),
         }
     }
 }
@@ -312,6 +335,10 @@ mod tests {
         assert_eq!(c.tts.dh_min_interval_ms, 10000);
         assert_eq!(c.read.drop_words, vec!["倒立", "翻跟斗"]);
         assert_eq!(c.read.vip_min_diamond, 0);
+        assert_eq!(c.ui.event_port, 8796);
+        assert!(c.ui.event_enabled);
+        assert_eq!(c.tts.bridge_tts_path, "/api/tts");
+        assert_eq!(c.tts.bridge_health_path, "/api/health");
     }
 
     #[test]

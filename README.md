@@ -46,29 +46,36 @@ cargo build --release -p danmaku-app
 
 ## 运行
 
-在仓库根目录（脚本会自动 `cd` 到仓库根）：
+在仓库根目录（脚本会自动 `cd` 到仓库根）。推荐用全链路启动（后台 + 托盘托管）：
 
 ```
-scripts\start-rust.cmd                 :: 启动守护进程
-scripts\start-rust.cmd --print-only    :: 只连接/解析，不转发与朗读
-scripts\start-rust.cmd --test "你好"    :: 合成并播放一句后退出
-scripts\start-rust.cmd --debug
-scripts\start-rust.cmd --douyin <房间号> --bili <房间号> --yt <videoId/链接>
-scripts\start-danmaku-stack.ps1        :: 一键全链路（语音桥 + 朗读器 + 托盘）
+scripts\start-danmaku-stack.ps1           :: 隐藏启动朗读器(--managed) + 托盘（默认）
+scripts\start-danmaku-stack.ps1 -Console  :: 可见控制台调试（非托管）
+scripts\start-rust.cmd                    :: 无托盘/可见控制台（调试或常驻，非托管）
+scripts\start-rust.cmd --print-only       :: 只连接/解析，不转发与朗读
+scripts\start-rust.cmd --test "你好"       :: 合成并播放一句后退出
 ```
 
-参数与 `reader.py` 一致：`--no-tray --print-only --test TEXT --debug --douyin --bili --yt`。
-托盘：`scripts\tray.ps1`。
+**托盘=应用本体**：托盘在=采集/朗读在。托盘右键「退出（停止采集与朗读）」会停止朗读器、
+`douyinLive`、弹幕窗口，以及**本栈启动的**语音服务（PID 记录在 `logs/voice.pids`；非本栈启动
+的不动）。后台托管模式带心跳看门狗：托盘被强杀/崩溃约 15s 后，朗读器会自动退出并回收采集器。
 
-控制台指令（在朗读器窗口输入）：`help`、`vol <0-100>`、`gap <秒>`、
-`latest on|off`、`read <comments|gifts|joins|follows|likes|guards|superchats> on|off`、`quit`。
+**弹幕窗口**：托盘右键「显示弹幕窗口」打开（独立进程；关闭不影响采集，可再次打开）。窗口读取
+结构化事件流 `127.0.0.1:8796`（`ui.event_port` 可配），支持按类型过滤、搜索、暂停、复制、自动滚动。
+
+右键「切换直播间（热更新）」改抖音/B站房号，约 1–3 秒热重连（不重启进程、TTS/其他平台不中断）。
+
+控制台指令（仅可见控制台/`start-rust.cmd` 模式）：`help`、`room <抖音房号>`、`biliroom <B站房号>`、
+`vol <0-100>`、`gap <秒>`、`latest on|off`、
+`read <comments|gifts|joins|follows|likes|guards|superchats> on|off`、`quit`。
 
 ## 配置
 
 复制 `config.example.json` 为 `config.json`（不入库）。主要字段：
 `douyin/bilibili/wechat/youtube.enabled` 与房间号、`tts.*`（output=dh|bridge|both、dh_url、
-dh_min_interval_ms、volume、gap_seconds、latest_only、provider）、`read.*`（各类朗读开关、
-屏蔽词、模板、VIP 阈值/时长、字数上限等）。修改后 2 秒内热加载。
+dh_min_interval_ms、volume、gap_seconds、latest_only、provider、bridge_base、bridge_tts_path、
+bridge_health_path、engine_health）、`ui.event_port`、`read.*`（各类朗读开关、屏蔽词、模板、
+VIP 阈值/时长、字数上限等）。修改后 2 秒内热加载（平台房号会热重连）。
 
 ## 外部依赖
 
@@ -77,7 +84,9 @@ dh_min_interval_ms、volume、gap_seconds、latest_only、provider）、`read.*`
   请从上游获取后放到 `bin\douyinLive.exe`；`bin\config.example.yaml` 是它的配置示例，
   复制为 `bin\config.yaml`。启用 `douyin.auto_start` 时由程序自动拉起。
 - 视频号：带远程调试端口的 Edge（`scripts\启动调试浏览器.cmd`，端口 9223）
-- 本地朗读：语音桥 `:8765`（可选 OmniVoice `:9877`）；未就绪时回退系统 SAPI（`sapi_tts.ps1` + PowerShell）
+- 本地朗读：任意 **HTTP TTS 桥**——向 `tts.bridge_base + tts.bridge_tts_path`（默认 `/api/tts`）
+  POST `{text}` 返回 WAV；健康检查 `tts.bridge_health_path`（默认 `/api/health`），可选 `tts.engine_health`。
+  OmniVoice 只是可选的示例后端（`scripts\start-voice-services.ps1`），Rust 端不绑定具体引擎；未就绪时回退系统 SAPI。
 - 数字人：DH 桥 `:8795`（`tts.output` 含 `dh` 时使用）
 
 ## 测试

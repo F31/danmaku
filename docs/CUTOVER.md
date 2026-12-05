@@ -23,11 +23,16 @@ Production binary: `target\release\danmaku.exe`.
 ## Run (like reader.py)
 
 Quick launchers (under scripts/):
-- `scripts/start-rust.cmd` — runs the release binary and forwards flags, e.g. `--print-only`.
-- `scripts/start-danmaku-stack.ps1` / `scripts/启动-弹幕朗读全链路.cmd` — one-click full chain; now
-  launches/detects `danmaku.exe`.
-- `scripts/tray.ps1` — tray; now detects/restarts `danmaku.exe` (still writes `config.json` +
-  `logs/.tray-quit`).
+- `scripts/start-danmaku-stack.ps1` / `scripts/启动-弹幕朗读全链路.cmd` — recommended: starts the
+  daemon **hidden with `--managed`** and the tray. Use `-Console` for a visible, non-managed debug
+  run. The tray is the app: its "退出（停止采集与朗读）" stops the daemon, `douyinLive`, the
+  danmaku window, and voice services this stack started (`logs/voice.pids`).
+- `scripts/start-rust.cmd` — no tray, visible console, non-managed (debug / long-running).
+  Forwards flags, e.g. `--print-only`.
+- `scripts/tray.ps1` — tray. "显示弹幕窗口" opens `danmaku-window.ps1` (independent viewer over the
+  structured event stream at `127.0.0.1:ui.event_port`, default 8796); closing it does not stop
+  collection. Managed mode has a heartbeat watchdog: if the tray dies (~15 s stale), the daemon
+  exits and reaps `douyinLive`.
 
 The Python runtime is no longer in this directory (kept only in a local checkout of the original Python version). For WeChat Channels, open the debug browser yourself
 first (the existing "scripts/启动调试浏览器.cmd").
@@ -37,19 +42,23 @@ Or run directly from the project root so `config.json`, `sapi_tts.ps1`, `logs/`,
 
 ```
 cd /d E:\projects\danmaku
-target\release\danmaku.exe                 # daemon
+target\release\danmaku.exe                 # daemon (no tray)
+target\release\danmaku.exe --managed       # tray-managed (heartbeat watchdog)
 target\release\danmaku.exe --print-only    # parse only, no DH/TTS
 target\release\danmaku.exe --debug
 target\release\danmaku.exe --test "你好"    # speak one line and exit
 ```
-Flags mirror reader.py: `--no-tray --print-only --test TEXT --debug --douyin RID
---bili RID --yt URL`. CLI room overrides and `--debug` are written back to `config.json`.
+Flags: `--managed --no-tray --print-only --test TEXT --debug --douyin RID --bili RID --yt URL`.
+CLI room overrides and `--debug` are written back to `config.json`. The event hub listens on
+`127.0.0.1:<ui.event_port>` (default 8796) unless `ui.event_enabled=false`.
 
 Knobs are the same `config.json`: `tts.output` (`dh|bridge|both`), `tts.dh_url`,
 `tts.dh_min_interval_ms`, `tts.volume/gap_seconds/latest_only`, all of `read.*`
 (comments/gifts/joins/follows/likes/guards/superchats, block/drop, templates, VIP, etc.).
-Config is hot-reloaded every 2 s. `logs/.tray-quit` stops the daemon (scripts/tray.ps1's "退出").
-The tray stays PowerShell (ADR-002); the launchers now drive `danmaku.exe`.
+Config is hot-reloaded every 2 s; room changes hot-reconnect the affected connector. `logs/.tray-quit`
+stops the daemon (tray "退出"). The tray stays PowerShell (ADR-002); the launchers drive `danmaku.exe`.
+TTS is engine-agnostic: any HTTP bridge that answers `POST tts.bridge_tts_path` with WAV works
+(`tts.bridge_health_path` for health; optional `tts.engine_health`).
 
 ## Shadow before cutover
 

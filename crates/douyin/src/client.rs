@@ -13,10 +13,10 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-const RECV_TIMEOUT: Duration = Duration::from_secs(15);
+const RECV_TIMEOUT: Duration = Duration::from_secs(2);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKOFF_MAX: i64 = 30;
 
@@ -231,31 +231,43 @@ fn kill_service() {
     std::thread::sleep(Duration::from_millis(1500));
 }
 
+enum SessionEnd {
+    Stopped,
+    Reconnect,
+}
+
 pub struct DouyinClient {
-    pub room_id: String,
+    room: Arc<RwLock<String>>,
     pub cfg: DouyinCfg,
     pub root: PathBuf,
     pub stall_sec: i64,
     stop: Arc<AtomicBool>,
+    reconnect: Arc<AtomicBool>,
     spawned: bool,
 }
 
 impl DouyinClient {
     pub fn new(
-        room_id: impl Into<String>,
+        room: Arc<RwLock<String>>,
         cfg: DouyinCfg,
         root: PathBuf,
         stop: Arc<AtomicBool>,
+        reconnect: Arc<AtomicBool>,
     ) -> Self {
         let stall_sec = cfg.stall_restart_sec;
         Self {
-            room_id: room_id.into(),
+            room,
             cfg,
             root,
             stall_sec,
             stop,
+            reconnect,
             spawned: false,
         }
+    }
+
+    fn room(&self) -> String {
+        self.room.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     fn stopped(&self) -> bool {
@@ -292,7 +304,7 @@ impl DouyinClient {
 
     fn run_inner(&mut self, mut sink: impl FnMut(EventData)) {
         if !self.cfg.auto_start {
-            probe_status(&self.http_base(), &self.room_id);
+            probe_status(&self.http_base(), &self.room());
         }
         let mut backoff = 3i64;
         while !self.stopped() {
@@ -320,9 +332,27 @@ impl DouyinClient {
                     ),
                 }
             }
-            if let Err(e) = self.session(&mut sink) {
-                let msg = format!("连接断开: {e}");
-                platform_log("抖音", &msg, false, true, false, false);
+            match self.session(&mut sink) {
+                Ok(SessionEnd::Reconnect) => {
+                    platform_log(
+                        "抖音",
+                        "检测到直播间切换，立即重连…",
+                        true,
+                        false,
+                        false,
+                        false,
+                    );
+                    continue;
+                }
+                Ok(SessionEnd::Stopped) => {
+                    if self.stopped() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("连接断开: {e}");
+                    platform_log("抖音", &msg, false, true, false, false);
+                }
             }
             if self.stopped() {
                 return;
@@ -342,9 +372,10 @@ impl DouyinClient {
         }
     }
 
-    fn session(&mut self, sink: &mut impl FnMut(EventData)) -> Result<(), WsError> {
-        let url = ws_url(&self.ws_base(), &self.room_id);
-        let mut ws = WsClient::new(&url, None, format!("dy:{}", self.room_id))
+    fn session(&mut self, sink: &mut impl FnMut(EventData)) -> Result<SessionEnd, WsError> {
+        let room = self.room();
+        let url = ws_url(&self.ws_base(), &room);
+        let mut ws = WsClient::new(&url, None, format!("dy:{room}"))
             .map_err(|e| WsError::Parse(e.to_string()))?;
         ws.connect(Duration::from_secs(15))?;
         platform_log(
@@ -358,7 +389,10 @@ impl DouyinClient {
         let mut last_msg = Instant::now();
         let result = loop {
             if self.stopped() {
-                break Ok(());
+                break Ok(SessionEnd::Stopped);
+            }
+            if self.reconnect.swap(false, Ordering::SeqCst) {
+                break Ok(SessionEnd::Reconnect);
             }
             match ws.recv_message(Some(RECV_TIMEOUT)) {
                 Ok((op, payload)) => {
@@ -389,11 +423,8 @@ impl DouyinClient {
                 }
                 Err(WsError::Timeout) => {
                     let idle = last_msg.elapsed().as_secs() as i64;
-                    if should_restart(
-                        self.stall_sec,
-                        room_is_live(&self.http_base(), &self.room_id),
-                        idle,
-                    ) {
+                    if should_restart(self.stall_sec, room_is_live(&self.http_base(), &room), idle)
+                    {
                         platform_log(
                             "抖音",
                             &format!("⚠ {idle}s 没有任何事件(直播中) → 重启采集服务"),

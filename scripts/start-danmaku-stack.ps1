@@ -1,28 +1,39 @@
 ﻿# ============================================================================
 #  start-danmaku-stack.ps1 — 一键拉起「弹幕 TTS 朗读全链路」
 #
-#  链路: 语音桥 8765 + OmniVoice 9877  →  朗读器 danmaku.exe（含 douyinLive 采集 + 托盘图标）
+#  链路: 可选 TTS 桥 → 朗读器 danmaku.exe（含 douyinLive 采集）→ 托盘（退出=全部停止）
 #
 #  特征:
 #    · 幂等: 已经在跑的环节自动跳过（重复启动会让每条弹幕读两遍，必须挡住）；
 #    · 清理孤儿: 直接关控制台窗口(✕)时 Python 不走 finally, 会留下独立的 douyinLive.exe
 #      占着 1089 端口 —— 这里会在"没有朗读器在跑"时把它清掉, 免得新实例连不上采集服务；
-#    · 朗读器在**独立可见控制台窗口**里启动 —— 你可以直接在里面敲 vol / gap / read 命令；
+#    · 默认后台隐藏启动 --managed（托盘托管；关闭托盘=全部停止）；-Console 可改为可见调试窗口；
 #    · 结束后打印一张体检表（各环节状态 + 当前音量/间隔/开关）。
 #
 #  入口: 同目录的 「启动-弹幕朗读全链路.cmd」（纯 ASCII 外壳, 中文提示由本脚本打印）
 # ============================================================================
-param([switch]$Quiet)
+param([switch]$Quiet, [switch]$Console)
 
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
 $Root = Split-Path $PSScriptRoot -Parent
 $VoicePs1  = Join-Path $PSScriptRoot 'start-voice-services.ps1'
-$ReaderCmd = Join-Path $PSScriptRoot 'start-rust.cmd'     # 即「cd 到本目录 + target\release\danmaku.exe」
+$ReaderCmd = Join-Path $PSScriptRoot 'start-rust.cmd'
+$ReaderExe = Join-Path $Root 'target\release\danmaku.exe'
 $Config    = Join-Path $Root 'config.json'
 $DanLog    = Join-Path $Root 'logs\douyinLive.log'
-$Bridge    = 'http://127.0.0.1:8765'
+$BridgeCfg = @{ base = 'http://127.0.0.1:8765'; health = '/api/health'; engine = '' }
+try {
+  $cc = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($cc.tts.bridge_base) { $BridgeCfg.base = [string]$cc.tts.bridge_base }
+  if ($cc.tts.bridge_health_path) { $BridgeCfg.health = [string]$cc.tts.bridge_health_path }
+  if ($cc.tts.engine_health) { $BridgeCfg.engine = [string]$cc.tts.engine_health }
+} catch {}
+$Bridge = $BridgeCfg.base.TrimEnd('/')
+$hp = $BridgeCfg.health
+if (-not $hp.StartsWith('/')) { $hp = '/' + $hp }
+$BridgeHealthUrl = if ($BridgeCfg.engine) { $BridgeCfg.engine } else { $Bridge + $hp }
 
 function Say($msg, $color = 'Gray') { if (-not $Quiet) { Write-Host $msg -ForegroundColor $color } }
 function Line([bool]$ok, [string]$name, [string]$extra = '') {
@@ -50,26 +61,26 @@ function Get-ProcsByCmd([string]$pattern, [string[]]$names) {
     $_.CommandLine -and $_.CommandLine -match $pattern -and ($names -contains $_.Name)
   })
 }
-function Get-ReaderProcs { return @(Get-CimInstance Win32_Process -Filter "Name='danmaku.exe'") }
-function Get-DouyinProcs { return @(Get-CimInstance Win32_Process -Filter "Name='douyinLive.exe'") }
+function Get-ReaderProcs { return @(Get-Process -Name danmaku -ErrorAction SilentlyContinue) }
+function Get-DouyinProcs { return @(Get-Process -Name douyinLive -ErrorAction SilentlyContinue) }
 function Get-TrayProcs { return (Get-ProcsByCmd 'tray\.ps1' @('powershell.exe', 'pwsh.exe')) }
 
 Say ''
 Say '============================================================' Cyan
 Say '  弹幕 TTS 朗读 · 全链路一键启动' Cyan
-Say '  语音桥 8765 + OmniVoice 9877 → 朗读器 → 托盘图标' Cyan
+Say '  可选 TTS 桥 → 朗读器 → 托盘（退出=全部停止）' Cyan
 Say '============================================================' Cyan
 Say ''
 
 # ── 1) 语音服务（复用 start-voice-services.ps1；已在线会自动跳过）────────────
-Say '  [1/4] 语音朗读服务（OmniVoice + 语音桥）' Cyan
+Say '  [1/4] 语音朗读服务（可选，通用 TTS 桥）' Cyan
 if (Test-Path $VoicePs1) {
   & powershell -NoProfile -ExecutionPolicy Bypass -File $VoicePs1 -Quiet
 } else {
   Say "        ❌ 找不到 $VoicePs1" Red
 }
 $bridgeOk = $false
-try { $h = Invoke-RestMethod "$Bridge/api/health" -TimeoutSec 5; $bridgeOk = $true } catch { $bridgeOk = $false }
+try { $h = Invoke-RestMethod $BridgeHealthUrl -TimeoutSec 5; $bridgeOk = $true } catch { $bridgeOk = $false }
 Say ('        ' + $(if ($bridgeOk) { '✅ 语音桥在线' } else { '⚠ 语音桥未就绪（弹幕会回退系统 SAPI 机器音）' })) $(if ($bridgeOk) { 'Green' } else { 'Yellow' })
 
 # ── 2) 朗读器（已在跑就跳过；先清孤儿；再在新窗口里拉起）────────────────────
@@ -77,33 +88,42 @@ Say ''
 Say '  [2/4] 朗读器（danmaku.exe + douyinLive）' Cyan
 $reader = Get-ReaderProcs
 if ($reader.Count -gt 0) {
-  Say ('        已经在跑，跳过（避免双份语音）。PID: ' + (($reader | ForEach-Object { $_.ProcessId }) -join ', ')) Yellow
+  Say ('        已经在跑，跳过（避免双份语音）。PID: ' + (($reader | ForEach-Object { $_.Id }) -join ', ')) Yellow
 } else {
-  # 孤儿清理: douyinLive.exe 的父进程已不存在, 且没有朗读器在跑 → 是上次被 ✕ 关窗留下的
-  $allProcs = Get-CimInstance Win32_Process
-  $orphans = @()
-  foreach ($d in ($allProcs | Where-Object { $_.Name -eq 'douyinLive.exe' })) {
-    $parentAlive = @($allProcs | Where-Object { $_.ProcessId -eq $d.ParentProcessId }).Count -gt 0
-    if (-not $parentAlive) { $orphans += $d }
+  # 孤儿清理: 没有朗读器在跑时, 任何 douyinLive 都是上次遗留 → 清掉
+  $staleDouyin = @(Get-DouyinProcs)
+  foreach ($o in $staleDouyin) {
+    Say ('        清理孤儿采集进程 douyinLive.exe PID ' + $o.Id + '（没有朗读器在跑）') Yellow
+    Stop-Process -Id $o.Id -Force -ErrorAction SilentlyContinue
   }
-  foreach ($o in $orphans) {
-    Say ('        清理孤儿采集进程 douyinLive.exe PID ' + $o.ProcessId + '（父进程已退出, 却占着 1089 端口）') Yellow
-    Stop-Process -Id $o.ProcessId -Force -ErrorAction SilentlyContinue
-  }
-  if ($orphans.Count -gt 0) { Start-Sleep -Seconds 2 }
+  if ($staleDouyin.Count -gt 0) { Start-Sleep -Seconds 2 }
 
-  if (Test-Path $ReaderCmd) {
-    Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$ReaderCmd`""
-    Say '        已在新窗口里启动（那个窗口里可以直接敲 vol / gap / read 命令）' Green
-    # 等它把采集服务 + 托盘一起拉起来（正常 5~15 秒, 最多等 40 秒）
+  $started = $false
+  if ($Console) {
+    if (Test-Path $ReaderCmd) {
+      Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$ReaderCmd`""
+      Say '        已在新窗口启动（-Console 可见调试；非托管）' Green
+      $started = $true
+    }
+  } elseif (Test-Path $ReaderExe) {
+    Start-Process -FilePath $ReaderExe -ArgumentList '--managed' -WorkingDirectory $Root -WindowStyle Hidden
+    Say '        已在后台隐藏启动（托盘托管；关闭托盘=全部停止）' Green
+    $started = $true
+  } elseif (Test-Path $ReaderCmd) {
+    Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$ReaderCmd`"" -WindowStyle Minimized
+    Say '        未找到 release exe，回退 start-rust.cmd（可见窗口，非托管）' Yellow
+    $started = $true
+  } else {
+    Say "        ❌ 找不到 $ReaderExe 或 $ReaderCmd" Red
+  }
+  if ($started) {
+    # 等采集服务起来（正常 5~15 秒, 最多等 40 秒）
     for ($i = 1; $i -le 20; $i++) {
       Start-Sleep -Seconds 2
       $rNow = Get-ReaderProcs
       $dNow = Get-DouyinProcs
       if ($rNow.Count -gt 0 -and $dNow.Count -gt 0) { break }
     }
-  } else {
-    Say "        ❌ 找不到 $ReaderCmd" Red
   }
 }
 
@@ -133,9 +153,17 @@ Say '  [4/4] 链路体检' Cyan
 # 直接内联查询 + 3 秒后复查一次取较大值(进程切换的瞬间不会误报 ❌)
 function CountNow([string]$kind) {
   switch ($kind) {
-    'reader'  { return @(Get-CimInstance Win32_Process -Filter "Name='danmaku.exe'").Count }
-    'douyin'  { return @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'douyinLive.exe' }).Count }
-    'tray'    { return @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -and $_.CommandLine -match 'tray\.ps1' }).Count }
+    'reader'  { return @(Get-Process -Name danmaku -ErrorAction SilentlyContinue).Count }
+    'douyin'  { return @(Get-Process -Name douyinLive -ErrorAction SilentlyContinue).Count }
+    'tray'    {
+      $f = Join-Path $Root 'logs\tray.pid'
+      if (-not (Test-Path $f)) { return 0 }
+      try {
+        $tpid = [int]((Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1))
+        if ($tpid -gt 0 -and (Get-Process -Id $tpid -ErrorAction SilentlyContinue)) { return 1 }
+      } catch {}
+      return 0
+    }
   }
   return 0
 }
@@ -147,9 +175,13 @@ function CountStable([string]$kind) {
 }
 function PidsOf([string]$kind) {
   switch ($kind) {
-    'reader' { return (Get-CimInstance Win32_Process -Filter "Name='danmaku.exe'" | ForEach-Object { $_.ProcessId }) -join ',' }
-    'douyin' { return (Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'douyinLive.exe' } | ForEach-Object { $_.ProcessId }) -join ',' }
-    'tray'   { return (Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'tray\.ps1' } | ForEach-Object { $_.ProcessId }) -join ',' }
+    'reader' { return ((Get-Process -Name danmaku -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',') }
+    'douyin' { return ((Get-Process -Name douyinLive -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',') }
+    'tray'   {
+      $f = Join-Path $Root 'logs\tray.pid'
+      if (Test-Path $f) { try { return [string]([int]((Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1))) } catch {} }
+      return ''
+    }
   }
   return ''
 }
@@ -169,17 +201,13 @@ if ($nReader -gt 0 -and $nTray -eq 0) {
   }
 }
 
-$omniBase  = 'http://127.0.0.1:9877'
-# 可选: 若你另有语音桥配置(含 omnivoice.base), 用环境变量 DSH_VOICE_BRIDGE_CFG 指过去
-if ($env:DSH_VOICE_BRIDGE_CFG -and (Test-Path $env:DSH_VOICE_BRIDGE_CFG)) {
-    try { $omniBase = [string](Get-Content $env:DSH_VOICE_BRIDGE_CFG -Raw -Encoding UTF8 | ConvertFrom-Json).omnivoice.base } catch {}
+$engineNow = $true
+if ($BridgeCfg.engine) {
+  try { $er = Invoke-WebRequest $BridgeCfg.engine -UseBasicParsing -TimeoutSec 6; $engineNow = ($er.StatusCode -eq 200) } catch { $engineNow = $false }
 }
-$omniHost = '127.0.0.1'; $omniPort = 9877
-if ($omniBase -match 'https?://([^:/]+):(\d+)') { $omniHost = $Matches[1]; $omniPort = [int]$Matches[2] }
-$omniNow = Test-Port $omniHost $omniPort 2000
 
-Line $bridgeOk '语音桥 8765        ' $Bridge
-Line $omniNow  'OmniVoice 9877     ' $omniBase
+Line $bridgeOk '语音桥             ' $Bridge
+if ($BridgeCfg.engine) { Line $engineNow '语音引擎           ' $BridgeCfg.engine }
 Line ($nReader -gt 0) '朗读器 danmaku.exe ' $(if ($nReader -gt 0) { '(PID ' + (PidsOf 'reader') + ')' } else { '(没起来！看它窗口里的报错)' })
 Line ($nDouyin -gt 0) '抖音采集 douyinLive' $(if ($nDouyin -gt 0) { '(PID ' + (PidsOf 'douyin') + ')' } else { '(没起来！)' })
 Line ($nTray -gt 0)   '托盘图标           ' $(if ($nTray -gt 0) { '(PID ' + (PidsOf 'tray') + '，右下角紫色图标)' } else { '(未起：朗读器启动后会自动带, 也可单独跑 tray.ps1)' })
@@ -197,12 +225,12 @@ try {
   foreach ($k in $map.Keys) { if ($c.read.$k) { $on += $map[$k] } else { $off += $map[$k] } }
   Say ("      朗读开: " + $(if ($on.Count) { $on -join ' ' } else { '（无）' }))
   Say ("      朗读关: " + $(if ($off.Count) { $off -join ' ' } else { '（无）' }))
-  Say '      调整：托盘右键（音量/间隔/开关），或在朗读器窗口敲 help'
+  Say '      调整：托盘右键（音量/间隔/开关/切换直播间）；弹幕窗口从托盘打开'
 } catch { Say '      读 config.json 失败，跳过' Yellow }
 
 Say ''
-if ($bridgeOk -and $omniNow -and $nReader -gt 0 -and $nDouyin -gt 0) {
-  Say '  全链路已就绪 ✅  朗读器窗口里可以敲 vol / gap / read 命令' Green
+if ($bridgeOk -and $engineNow -and $nReader -gt 0 -and $nDouyin -gt 0) {
+  Say '  全链路已就绪 ✅  托盘右键「显示弹幕窗口」可查看弹幕' Green
   if (-not $flowOk) { Say '  （房间未开播时收不到弹幕是正常的，开播会自动连上）' DarkGray }
 } else {
   Say '  有环节没起来，请看上面 ❌ 那几行；日志: logs\reader.log、logs\douyinLive.log、logs\tray.log' Yellow

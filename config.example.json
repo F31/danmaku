@@ -27,7 +27,9 @@
     "output": "dh",
     "dh_url": "http://127.0.0.1:8795",
     "dh_min_interval_ms": 0,
-    "omnivoice_base": "http://127.0.0.1:9877"
+    "bridge_tts_path": "/api/tts",
+    "bridge_health_path": "/api/health",
+    "engine_health": ""
   },
   "read": {
     "comments": true,
@@ -100,5 +102,9 @@
     "cdp_port": 9223,
     "interval_ms": 1200,
     "debug": false
+  },
+  "ui": {
+    "event_port": 8796,
+    "event_enabled": true
   }
 }

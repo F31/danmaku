@@ -1,0 +1,246 @@
+﻿# 弹幕窗口 — 独立进程, 从 danmaku.exe 的结构化事件流 (TCP JSON Lines) 读取。
+# 关闭本窗口只关窗口; 采集与托盘继续。由托盘「显示弹幕窗口」拉起。
+param([int]$Port = 8796)
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$mutex = New-Object System.Threading.Mutex($false, 'Local\DanmakuWindow')
+if (-not $mutex.WaitOne(0)) { exit 0 }
+$script:WinPidFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'logs\window.pid'
+try {
+  New-Item -ItemType Directory -Force -Path (Split-Path $script:WinPidFile -Parent) | Out-Null
+  [IO.File]::WriteAllText($script:WinPidFile, [string]$PID, (New-Object System.Text.UTF8Encoding($false)))
+} catch {}
+
+$script:events = New-Object System.Collections.ArrayList
+$script:paused = $false
+$script:client = $null
+$script:stream = $null
+$script:pending = ''
+$script:lastTry = [DateTime]::MinValue
+$MaxEvents = 4000
+$Kinds = @('Chat','Gift','EnterRoom','Follow','Like','Subscribe','SuperChat','EndLive')
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = "弹幕窗口"
+$form.Width = 940
+$form.Height = 620
+$form.StartPosition = 'CenterScreen'
+$form.MinimumSize = New-Object System.Drawing.Size(640, 360)
+
+$top = New-Object System.Windows.Forms.FlowLayoutPanel
+$top.Dock = 'Top'
+$top.Height = 64
+$top.WrapContents = $true
+$top.AutoScroll = $false
+
+$filters = @{}
+foreach ($k in $Kinds) {
+  $cb = New-Object System.Windows.Forms.CheckBox
+  $cb.Text = $k
+  $cb.Checked = $true
+  $cb.AutoSize = $true
+  $cb.Margin = New-Object System.Windows.Forms.Padding(4, 6, 4, 0)
+  $cb.add_CheckedChanged({ Refresh-View })
+  $top.Controls.Add($cb) | Out-Null
+  $filters[$k] = $cb
+}
+
+$lbl = New-Object System.Windows.Forms.Label
+$lbl.Text = '搜索:'
+$lbl.AutoSize = $true
+$lbl.Margin = New-Object System.Windows.Forms.Padding(12, 9, 2, 0)
+$top.Controls.Add($lbl) | Out-Null
+$txt = New-Object System.Windows.Forms.TextBox
+$txt.Width = 160
+$txt.Margin = New-Object System.Windows.Forms.Padding(0, 6, 4, 0)
+$txt.add_TextChanged({ Refresh-View })
+$top.Controls.Add($txt) | Out-Null
+
+$btnPause = New-Object System.Windows.Forms.Button
+$btnPause.Text = '暂停'
+$btnPause.AutoSize = $true
+$btnPause.add_Click({
+  $script:paused = -not $script:paused
+  $btnPause.Text = if ($script:paused) { '继续' } else { '暂停' }
+})
+$top.Controls.Add($btnPause) | Out-Null
+
+$btnClear = New-Object System.Windows.Forms.Button
+$btnClear.Text = '清空'
+$btnClear.AutoSize = $true
+$btnClear.add_Click({ $script:events.Clear(); $list.Items.Clear() })
+$top.Controls.Add($btnClear) | Out-Null
+
+$btnCopy = New-Object System.Windows.Forms.Button
+$btnCopy.Text = '复制选中'
+$btnCopy.AutoSize = $true
+$btnCopy.add_Click({
+  if ($list.SelectedItems.Count -eq 0) { return }
+  $lines = foreach ($it in $list.SelectedItems) {
+    "{0} [{1}] {2}: {3}" -f $it.SubItems[0].Text, $it.SubItems[1].Text, $it.SubItems[2].Text, $it.SubItems[3].Text
+  }
+  try { Set-Clipboard -Value ($lines -join "`r`n") } catch {}
+})
+$top.Controls.Add($btnCopy) | Out-Null
+
+$auto = New-Object System.Windows.Forms.CheckBox
+$auto.Text = '自动滚动'
+$auto.Checked = $true
+$auto.AutoSize = $true
+$auto.Margin = New-Object System.Windows.Forms.Padding(8, 8, 4, 0)
+$top.Controls.Add($auto) | Out-Null
+
+$status = New-Object System.Windows.Forms.Label
+$status.Text = '未连接'
+$status.AutoSize = $true
+$status.ForeColor = [System.Drawing.Color]::DimGray
+$status.Margin = New-Object System.Windows.Forms.Padding(12, 9, 4, 0)
+$top.Controls.Add($status) | Out-Null
+
+$list = New-Object System.Windows.Forms.ListView
+$list.Dock = 'Fill'
+$list.View = 'Details'
+$list.FullRowSelect = $true
+$list.GridLines = $true
+$list.HideSelection = $false
+$list.Columns.Add('时间', 72) | Out-Null
+$list.Columns.Add('平台', 80) | Out-Null
+$list.Columns.Add('类型', 90) | Out-Null
+$list.Columns.Add('内容', 660) | Out-Null
+
+$form.Controls.Add($list) | Out-Null
+$form.Controls.Add($top) | Out-Null
+
+$KindColor = @{
+  Chat = [System.Drawing.Color]::Black
+  Gift = [System.Drawing.Color]::DarkGoldenrod
+  EnterRoom = [System.Drawing.Color]::Gray
+  Follow = [System.Drawing.Color]::SteelBlue
+  Like = [System.Drawing.Color]::MediumSeaGreen
+  Subscribe = [System.Drawing.Color]::DarkViolet
+  SuperChat = [System.Drawing.Color]::OrangeRed
+  EndLive = [System.Drawing.Color]::DimGray
+}
+
+function Pass-Filter([string]$kind, [string]$platform, [string]$content) {
+  if ($filters.ContainsKey($kind) -and -not $filters[$kind].Checked) { return $false }
+  $q = $txt.Text.Trim()
+  if ($q) {
+    $hay = "$platform $kind $content"
+    if ($hay.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+  }
+  return $true
+}
+
+function Add-Row($ev) {
+  if (-not (Pass-Filter $ev.kind $ev.platform $ev.content)) { return }
+  $it = New-Object System.Windows.Forms.ListViewItem($ev.time)
+  $it.SubItems.Add($ev.platform) | Out-Null
+  $it.SubItems.Add($ev.kind) | Out-Null
+  $it.SubItems.Add($ev.content) | Out-Null
+  if ($KindColor.ContainsKey($ev.kind)) { $it.ForeColor = $KindColor[$ev.kind] }
+  $list.Items.Add($it) | Out-Null
+  if ($auto.Checked -and $list.Items.Count -gt 0) {
+    $list.EnsureVisible($list.Items.Count - 1)
+  }
+}
+
+function Refresh-View {
+  $list.BeginUpdate()
+  $list.Items.Clear()
+  $n = $script:events.Count
+  $start = [Math]::Max(0, $n - 3000)
+  for ($i = $start; $i -lt $n; $i++) {
+    $ev = $script:events[$i]
+    if (-not (Pass-Filter $ev.kind $ev.platform $ev.content)) { continue }
+    $it = New-Object System.Windows.Forms.ListViewItem($ev.time)
+    $it.SubItems.Add($ev.platform) | Out-Null
+    $it.SubItems.Add($ev.kind) | Out-Null
+    $it.SubItems.Add($ev.content) | Out-Null
+    if ($KindColor.ContainsKey($ev.kind)) { $it.ForeColor = $KindColor[$ev.kind] }
+    $list.Items.Add($it) | Out-Null
+  }
+  $list.EndUpdate()
+  if ($auto.Checked -and $list.Items.Count -gt 0) { $list.EnsureVisible($list.Items.Count - 1) }
+}
+
+function Disconnect-Feed {
+  if ($script:client) { try { $script:client.Close() } catch {} }
+  $script:client = $null
+  $script:stream = $null
+  $script:status.Text = '未连接，重试中…'
+}
+
+function Ensure-Feed {
+  if ($script:client -and $script:client.Connected) { return }
+  $now = [DateTime]::Now
+  if (($now - $script:lastTry).TotalSeconds -lt 2) { return }
+  $script:lastTry = $now
+  try {
+    $c = New-Object System.Net.Sockets.TcpClient
+    $c.Connect('127.0.0.1', $Port)
+    $script:client = $c
+    $script:stream = $c.GetStream()
+    $script:status.Text = "已连接 127.0.0.1:$Port"
+  } catch {
+    Disconnect-Feed
+  }
+}
+
+function Read-Feed {
+  if (-not $script:stream) { return }
+  try {
+    while ($script:stream.DataAvailable) {
+      $buf = New-Object byte[] 8192
+      $n = $script:stream.Read($buf, 0, $buf.Length)
+      if ($n -le 0) { Disconnect-Feed; return }
+      $script:pending += [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)
+    }
+  } catch { Disconnect-Feed; return }
+
+  while ($true) {
+    $idx = $script:pending.IndexOf("`n")
+    if ($idx -lt 0) { break }
+    $line = $script:pending.Substring(0, $idx).Trim()
+    $script:pending = $script:pending.Substring($idx + 1)
+    if (-not $line) { continue }
+    try { $j = $line | ConvertFrom-Json } catch { continue }
+    if (-not $j.kind) { continue }
+    $time = [DateTime]::Now.ToString('HH:mm:ss')
+    if ($null -ne $j.ts) {
+      try {
+        $time = [DateTimeOffset]::FromUnixTimeMilliseconds([long]($j.ts * 1000)).LocalDateTime.ToString('HH:mm:ss')
+      } catch {}
+    }
+    $ev = [pscustomobject]@{
+      time = $time
+      platform = [string]$j.platform
+      kind = [string]$j.kind
+      content = [string]$j.body
+    }
+    [void]$script:events.Add($ev)
+    while ($script:events.Count -gt $MaxEvents) { $script:events.RemoveAt(0) }
+    if (-not $script:paused) { Add-Row $ev }
+  }
+}
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 120
+$timer.add_Tick({
+  Ensure-Feed
+  Read-Feed
+})
+$timer.Start()
+
+$form.add_FormClosing({
+  $timer.Stop()
+  Disconnect-Feed
+  try { Remove-Item $script:WinPidFile -Force -ErrorAction SilentlyContinue } catch {}
+  try { $mutex.ReleaseMutex() } catch {}
+})
+
+[void]$form.ShowDialog()
+$timer.Stop()
+Disconnect-Feed

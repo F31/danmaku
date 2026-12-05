@@ -29,12 +29,14 @@ param(
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName Microsoft.VisualBasic
 
 $Root = Split-Path $PSScriptRoot -Parent
 if (-not $Config) { $Config = Join-Path $Root 'config.json' }
 $LogDir = Join-Path $Root 'logs'
 $TrayLog = Join-Path $LogDir 'tray.log'
 $QuitFlag = Join-Path $LogDir '.tray-quit'
+$TrayPidFile = Join-Path $LogDir 'tray.pid'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # 朗读开关 → 中文名(与 danmaku.exe 的朗读开关名保持一致)
@@ -58,6 +60,45 @@ function Write-TrayLog([string]$msg) {
   } catch {}
 }
 
+function Write-Heartbeat {
+  try {
+    if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Force -Path $LogDir | Out-Null }
+    [IO.File]::WriteAllText((Join-Path $LogDir '.tray-heartbeat'), (Get-Date -Format 's'), $Utf8NoBom)
+  } catch {}
+}
+
+function Get-EventPort {
+  $cfg = Get-Cfg
+  if ($cfg -and $cfg.ui -and ($cfg.ui.PSObject.Properties.Name -contains 'event_port')) {
+    try { return [int]$cfg.ui.event_port } catch {}
+  }
+  return 8796
+}
+
+function Stop-WindowViewer {
+  $f = Join-Path $LogDir 'window.pid'
+  if (-not (Test-Path $f)) { return }
+  try {
+    $wpid = [int]((Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1))
+    if ($wpid -gt 0) { Stop-Process -Id $wpid -Force -ErrorAction SilentlyContinue }
+  } catch {}
+  Remove-Item $f -Force -ErrorAction SilentlyContinue
+}
+
+function Stop-TrackedVoice {
+  $pidFile = Join-Path $LogDir 'voice.pids'
+  if (-not (Test-Path $pidFile)) { return }
+  try {
+    foreach ($line in (Get-Content $pidFile -ErrorAction SilentlyContinue)) {
+      $p = 0
+      if ([int]::TryParse(($line.Trim()), [ref]$p) -and $p -gt 0) {
+        try { Stop-Process -Id $p -Force -ErrorAction Stop } catch {}
+      }
+    }
+  } catch {}
+  Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
+}
+
 function Get-Cfg {
   try {
     if (-not (Test-Path $Config)) { return $null }
@@ -77,6 +118,18 @@ function Save-Cfg($cfg) {
     Write-TrayLog "写配置失败: $($_.Exception.Message)"
     return $false
   }
+}
+
+function Set-Room([string]$platform, [string]$id) {
+  $cfg = Get-Cfg
+  if (-not $cfg) { return $false }
+  $sec = if ($platform -eq 'bilibili') { 'bilibili' } else { 'douyin' }
+  if (-not ($cfg.PSObject.Properties.Name -contains $sec)) {
+    $cfg | Add-Member -NotePropertyName $sec -NotePropertyValue (New-Object psobject)
+  }
+  if ($cfg.$sec.PSObject.Properties.Name -contains 'room_id') { $cfg.$sec.room_id = $id }
+  else { $cfg.$sec | Add-Member -NotePropertyName room_id -NotePropertyValue $id }
+  return (Save-Cfg $cfg)
 }
 
 function Get-Volume {
@@ -193,7 +246,7 @@ function Get-ReaderProcs {
   # ⚠️ 必须 `return ,$list`(逗号包一层): PowerShell 5.1 的 return 会把数组**展开**,
   #    只剩一个对象时调用方 `.Count` 会变成 $null → `$null -eq 0` 为假 → 判断全错
   #    (2026-10-09 实测: 重启后误报"没检测到进程"就是这么来的)
-  $list = @(Get-CimInstance Win32_Process -Filter "Name='danmaku.exe'")
+  $list = @(Get-Process -Name danmaku -ErrorAction SilentlyContinue)
   return ,$list
 }
 
@@ -209,7 +262,7 @@ function Restart-Reader {
   $deadline = (Get-Date).AddSeconds(12)
   while ((Get-Date) -lt $deadline -and @(Get-ReaderProcs).Count -gt 0) { Start-Sleep -Milliseconds 400 }
   foreach ($p in @(Get-ReaderProcs)) {
-    try { Stop-Process -Id $p.ProcessId -Force; Write-TrayLog "重启: 强杀 PID $($p.ProcessId)" } catch {}
+    try { Stop-Process -Id $p.Id -Force; Write-TrayLog "重启: 强杀 PID $($p.Id)" } catch {}
   }
   Start-Sleep -Milliseconds 600
   # ③ 清残留哨兵(reader 启动时也会清, 这里双保险), 再重新拉起
@@ -269,6 +322,24 @@ function Invoke-Action([string]$tag) {
       if ($v -le 0) { return "礼物VIP门槛：任何礼物都算（含免费小心心）$hint" }
       return "礼物VIP门槛：≥ $v 钻（约 $([Math]::Round($v/10.0,1)) 元）才登记为VIP$hint"
     }
+  } elseif ($tag -eq 'room:douyin' -or $tag -eq 'room:bili') {
+    $plat = if ($tag -eq 'room:bili') { 'bilibili' } else { 'douyin' }
+    $name = if ($plat -eq 'bilibili') { 'B站' } else { '抖音' }
+    $cur = ''
+    $cfg = Get-Cfg
+    if ($cfg -and $cfg.$plat) { $cur = [string]$cfg.$plat.room_id }
+    $id = [Microsoft.VisualBasic.Interaction]::InputBox("输入 $name 直播间号（数字）", "切换直播间", $cur)
+    if (-not $id) { return "" }
+    $id = $id.Trim()
+    if ($id -notmatch '^\d+$') { return "直播间号格式不对（应为数字）" }
+    if (Set-Room $plat $id) { return "$name 直播间 → $id（约 1-3 秒热重连）" }
+  } elseif ($tag -eq 'window:show') {
+    $win = Join-Path $PSScriptRoot 'danmaku-window.ps1'
+    if (Test-Path $win) {
+      Start-Process -FilePath 'powershell' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$win,'-Port',(Get-EventPort)) -WindowStyle Hidden
+      return '已打开弹幕窗口'
+    }
+    return '找不到 danmaku-window.ps1'
   } elseif ($tag -eq 'restart:reader') {
     return (Restart-Reader)
   } elseif ($tag -eq 'tune:up' -or $tag -eq 'tune:down') {
@@ -294,13 +365,14 @@ function Invoke-Action([string]$tag) {
   } elseif ($tag -eq 'open:logs') {
     Start-Process explorer.exe -ArgumentList "`"$LogDir`""
     return "已打开日志目录"
-  } elseif ($tag -eq 'exit:tray') {
-    return 'exit:tray'
   } elseif ($tag -eq 'exit:reader') {
     try {
       if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Force -Path $LogDir | Out-Null }
       [IO.File]::WriteAllText($QuitFlag, (Get-Date -Format 's'), $Utf8NoBom)
       Write-TrayLog '已写入退出哨兵, 请求朗读器退出'
+      try { Stop-WindowViewer } catch {}
+      try { Stop-TrackedVoice } catch {}
+      Write-TrayLog '已关闭弹幕窗口并停止本栈语音服务(若有)'
     } catch { Write-TrayLog "写退出哨兵失败: $($_.Exception.Message)" }
     return 'exit:reader'
   }
@@ -373,14 +445,19 @@ function New-TrayMenu {
     $it.CheckOnClick = $false     # 勾选以配置文件为准, 由 Update-TrayUi 同步
   }
 
+  Add-TrayItem $menu "显示弹幕窗口" "window:show" | Out-Null
+
+  $roomMenu = Add-TrayItem $menu "切换直播间（热更新）"
+  Add-TrayItem $roomMenu "抖音直播间…" "room:douyin" 'sub' | Out-Null
+  Add-TrayItem $roomMenu "B站直播间…" "room:bili" 'sub' | Out-Null
+
   $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
   Add-TrayItem $menu "重启朗读器（改完配置点这里）" "restart:reader" | Out-Null
   $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
   Add-TrayItem $menu "打开 config.json" "open:config" | Out-Null
   Add-TrayItem $menu "打开日志目录" "open:logs" | Out-Null
   $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
-  Add-TrayItem $menu "退出托盘（朗读器继续跑）" "exit:tray" | Out-Null
-  Add-TrayItem $menu "退出朗读器（含本托盘）" "exit:reader" | Out-Null
+  Add-TrayItem $menu "退出（停止采集与朗读）" "exit:reader" | Out-Null
   return $menu
 }
 
@@ -470,6 +547,7 @@ if (-not $mutex.WaitOne(0)) {
   Write-TrayLog '已有托盘实例在跑, 本进程退出'
   exit 0
 }
+try { [IO.File]::WriteAllText($TrayPidFile, [string]$PID, $Utf8NoBom) } catch {}
 
 $bmp = New-Object System.Drawing.Bitmap 32, 32
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -505,8 +583,9 @@ $ni.add_MouseClick({
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 3000
-$timer.add_Tick({ Update-TrayUi })
+$timer.add_Tick({ Update-TrayUi; Write-Heartbeat })
 $timer.Start()
+Write-Heartbeat
 
 Write-TrayLog ("托盘已启动 (config=$Config, 音量={0}%, 菜单项={1}, 处理器={2}, 菜单已挂载={3})" -f `
   [Math]::Round((Get-Volume)*100), $script:itemCount, $script:handlerCount, ($null -ne $ni.ContextMenuStrip))
@@ -516,4 +595,5 @@ try { $ni.ShowBalloonTip(2500, "弹幕朗读器", "托盘已就绪：左键或�
 $timer.Stop()
 $ni.Visible = $false
 $ni.Dispose()
+Remove-Item $TrayPidFile -Force -ErrorAction SilentlyContinue
 Write-TrayLog '托盘已退出'
