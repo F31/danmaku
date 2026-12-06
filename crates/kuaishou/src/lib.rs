@@ -222,15 +222,119 @@ pub fn parse_barrage(data: &[u8]) -> Vec<Event> {
         None => return out,
     };
     for (field, wt, val) in pb_fields(&content) {
-        if field == 5 && wt == 2 {
-            if let PbVal::Bytes(msg) = val {
+        if wt != 2 {
+            continue;
+        }
+        let PbVal::Bytes(msg) = val else { continue };
+        match field {
+            5 => {
                 if let Some(ev) = parse_message(&msg) {
                     out.push(ev);
                 }
             }
+            8 => {
+                if let Some(ev) = parse_like_feed(&msg) {
+                    out.push(ev);
+                }
+            }
+            9 => {
+                if let Some(ev) = parse_gift(&msg) {
+                    out.push(ev);
+                }
+            }
+            _ => {}
         }
     }
     out
+}
+
+/// `(nick, principalId)` from an `Audience`/`User` message.
+fn parse_user(bytes: &[u8]) -> (String, String) {
+    let mut nick = String::new();
+    let mut eid = String::new();
+    for (f, _, v) in pb_fields(bytes) {
+        match (f, v) {
+            (1, PbVal::Bytes(b)) => eid = lossy(&b),
+            (2, PbVal::Bytes(b)) => nick = lossy(&b),
+            _ => {}
+        }
+    }
+    (nick, eid)
+}
+
+fn uid_of(eid: String) -> Option<String> {
+    if eid.is_empty() {
+        None
+    } else {
+        Some(eid)
+    }
+}
+
+/// Feed field 8: per-user "like".
+fn parse_like_feed(msg: &[u8]) -> Option<Event> {
+    for (f, wt, v) in pb_fields(msg) {
+        if f == 2 && wt == 2 {
+            if let PbVal::Bytes(user) = v {
+                let (nick, eid) = parse_user(&user);
+                if !nick.is_empty() {
+                    return Some(Event::Like {
+                        nick,
+                        uid: uid_of(eid),
+                        count: 1,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Feed field 9: gift. The protocol only exposes `giftId` (no name/value).
+fn parse_gift(msg: &[u8]) -> Option<Event> {
+    let mut nick = String::new();
+    let mut eid = String::new();
+    let mut gift_id = 0u64;
+    let mut merge_key = String::new();
+    let mut batch_size = 0u64;
+    let mut combo_count = 0u64;
+    for (f, wt, v) in pb_fields(msg) {
+        match (f, wt, v) {
+            (2, 2, PbVal::Bytes(user)) => {
+                let (n, e) = parse_user(&user);
+                nick = n;
+                eid = e;
+            }
+            (4, 0, PbVal::Varint(x)) => gift_id = x,
+            (6, 2, PbVal::Bytes(b)) => merge_key = lossy(&b),
+            (7, 0, PbVal::Varint(x)) => batch_size = x,
+            (8, 0, PbVal::Varint(x)) => combo_count = x,
+            _ => {}
+        }
+    }
+    if nick.is_empty() {
+        return None;
+    }
+    let num = batch_size.max(combo_count).max(1) as i64;
+    let item = if gift_id == 0 {
+        "礼物".to_string()
+    } else {
+        format!("礼物#{gift_id}")
+    };
+    Some(Event::Gift {
+        nick,
+        uid: uid_of(eid),
+        item,
+        num,
+        diamond: None,
+        price_yuan: None,
+        group_id: if merge_key.is_empty() {
+            None
+        } else {
+            Some(merge_key)
+        },
+        repeat_end: None,
+        content: None,
+    })
 }
 
 fn parse_message(msg: &[u8]) -> Option<Event> {
@@ -254,28 +358,26 @@ fn parse_message(msg: &[u8]) -> Option<Event> {
             _ => {}
         }
     }
-    let uid = if eid.is_empty() { None } else { Some(eid) };
-    match ctype {
-        1 => {
-            let content = content.trim().to_string();
-            if nick.is_empty() || content.is_empty() {
-                None
-            } else {
-                Some(Event::Chat { nick, uid, content })
-            }
+    let uid = uid_of(eid);
+    // Two protocol variants exist: one carries content_type (1 comment, 2 like),
+    // another omits it and just has content. Treat a non-empty body as a comment.
+    if ctype == 2 || (ctype == 0 && content.trim().is_empty()) {
+        if nick.is_empty() {
+            None
+        } else {
+            Some(Event::Like {
+                nick,
+                uid,
+                count: 1,
+            })
         }
-        2 => {
-            if nick.is_empty() {
-                None
-            } else {
-                Some(Event::Like {
-                    nick,
-                    uid,
-                    count: 1,
-                })
-            }
+    } else {
+        let content = content.trim().to_string();
+        if nick.is_empty() || content.is_empty() {
+            None
+        } else {
+            Some(Event::Chat { nick, uid, content })
         }
-        _ => None,
     }
 }
 
@@ -366,6 +468,62 @@ mod tests {
         );
         // Non-barraga frame shape yields nothing useful.
         assert!(parse_barrage(&pb_int(1, 300)).is_empty());
+    }
+
+    #[test]
+    fn feed_comment_like_gift_variants() {
+        // user message {1: principalId, 2: userName}
+        let user = |name: &str, eid: &str| {
+            let mut u = pb_len(1, eid.as_bytes());
+            u.extend(pb_len(2, name.as_bytes()));
+            u
+        };
+        // comment without content_type (dlb-shy/danmu schema)
+        let mut comment = pb_len(2, &user("甲", "e1"));
+        comment.extend(pb_len(3, "你好".as_bytes()));
+        // like feed: field 8 {2: user}
+        let like_feed = pb_len(2, &user("乙", "e2"));
+        // gift: {2:user, 4:giftId, 6:mergeKey, 7:batchSize, 8:comboCount}
+        let mut gift = pb_len(2, &user("丙", "e3"));
+        gift.extend(pb_int(4, 11));
+        gift.extend(pb_len(6, b"mk1"));
+        gift.extend(pb_int(7, 2));
+        gift.extend(pb_int(8, 5));
+
+        let mut content = Vec::new();
+        content.extend(pb_len(5, &comment));
+        content.extend(pb_len(8, &like_feed));
+        content.extend(pb_len(9, &gift));
+        let mut barrage = pb_int(1, TYPE_BARRAGE);
+        barrage.extend(pb_len(3, &content));
+
+        let events = parse_barrage(&barrage);
+        assert_eq!(
+            events,
+            vec![
+                Event::Chat {
+                    nick: "甲".into(),
+                    uid: Some("e1".into()),
+                    content: "你好".into()
+                },
+                Event::Like {
+                    nick: "乙".into(),
+                    uid: Some("e2".into()),
+                    count: 1
+                },
+                Event::Gift {
+                    nick: "丙".into(),
+                    uid: Some("e3".into()),
+                    item: "礼物#11".into(),
+                    num: 5,
+                    diamond: None,
+                    price_yuan: None,
+                    group_id: Some("mk1".into()),
+                    repeat_end: None,
+                    content: None
+                },
+            ]
+        );
     }
 
     #[test]
