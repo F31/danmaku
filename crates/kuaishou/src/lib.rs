@@ -242,6 +242,11 @@ pub fn parse_barrage(data: &[u8]) -> Vec<Event> {
                     out.push(ev);
                 }
             }
+            11 => {
+                if let Some(ev) = parse_notice(&msg) {
+                    out.push(ev);
+                }
+            }
             _ => {}
         }
     }
@@ -334,6 +339,36 @@ fn parse_gift(msg: &[u8]) -> Option<Event> {
         },
         repeat_end: None,
         content: None,
+    })
+}
+
+/// Feed field 11: system notice. Kuaishou has no dedicated "viewer entered"
+/// message; an enter is inferred from the notice text keywords.
+fn parse_notice(msg: &[u8]) -> Option<Event> {
+    let mut nick = String::new();
+    let mut eid = String::new();
+    let mut content = String::new();
+    for (f, wt, v) in pb_fields(msg) {
+        match (f, wt, v) {
+            (2, 2, PbVal::Bytes(user)) => {
+                let (n, e) = parse_user(&user);
+                nick = n;
+                eid = e;
+            }
+            (4, 2, PbVal::Bytes(b)) => content = lossy(&b),
+            _ => {}
+        }
+    }
+    if nick.is_empty() || content.is_empty() {
+        return None;
+    }
+    const ENTER_WORDS: [&str; 5] = ["进入", "来了", "来到", "加入", "进场"];
+    if !ENTER_WORDS.iter().any(|w| content.contains(w)) {
+        return None;
+    }
+    Some(Event::EnterRoom {
+        nick,
+        uid: uid_of(eid),
     })
 }
 
@@ -451,6 +486,23 @@ mod tests {
         barrage.extend(pb_len(3, &content));
 
         let events = parse_barrage(&barrage);
+        // system notice with enter keyword -> EnterRoom
+        let mut user4 = pb_len(1, b"e4");
+        user4.extend(pb_len(2, "丁".as_bytes()));
+        let mut notice = pb_len(2, &user4);
+        notice.extend(pb_len(4, "欢迎 丁 进入直播间".as_bytes()));
+        let mut content2 = Vec::new();
+        content2.extend(pb_len(11, &notice));
+        let mut barrage2 = pb_int(1, TYPE_BARRAGE);
+        barrage2.extend(pb_len(3, &content2));
+        assert_eq!(
+            parse_barrage(&barrage2),
+            vec![Event::EnterRoom {
+                nick: "丁".into(),
+                uid: Some("e4".into())
+            }]
+        );
+
         assert_eq!(
             events,
             vec![

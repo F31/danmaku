@@ -10,7 +10,7 @@
 
 ## 特性
 
-- 五平台：抖音（本地 `douyinLive` 服务）、B站（官方弹幕 WS）、YouTube（InnerTube 免 key）、视频号（CDP 读中控台 DOM）、快手（WS protobuf，需登录 Cookie；解析评论/点亮/礼物，礼物仅 giftId 无名称与价值）
+- 五平台：抖音（本地 `douyinLive` 服务）、B站（官方弹幕 WS）、YouTube（InnerTube 免 key）、视频号（CDP 读中控台 DOM）、快手（WS protobuf，需登录 Cookie；解析评论/点亮/礼物/进场；礼物仅 giftId 无名称与价值，进场由系统提示关键字推断）
 - 策略管线：昵称缩写、屏蔽词/用户、去重、礼物连击聚合、VIP 打赏人插队、模板池、字数限制
 - 输出：数字人桥（按平台节流，`answer_only`/结构化礼物字段）与本地 TTS（语音桥 / SAPI 回退 + WinMM 播放）
 - 单进程、多线程、阻塞 IO（不依赖 tokio）；配置热加载；托盘与 console 指令
