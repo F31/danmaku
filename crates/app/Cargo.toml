@@ -12,6 +12,7 @@ path = "src/main.rs"
 danmaku-core = { path = "../core" }
 danmaku-douyin = { path = "../douyin" }
 danmaku-youtube = { path = "../youtube" }
+danmaku-kuaishou = { path = "../kuaishou" }
 danmaku-wechat = { path = "../wechat" }
 danmaku-bilibili = { path = "../bilibili" }
 danmaku-tts = { path = "../tts" }

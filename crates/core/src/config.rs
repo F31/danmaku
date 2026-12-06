@@ -15,6 +15,7 @@ pub struct Config {
     pub bilibili: BilibiliCfg,
     pub wechat: WechatCfg,
     pub youtube: YoutubeCfg,
+    pub kuaishou: KuaishouCfg,
     pub tts: TtsCfg,
     pub read: ReadCfg,
     pub ui: UiCfg,
@@ -125,6 +126,29 @@ impl Default for YoutubeCfg {
             retry_sec: 20,
             discover_sec: 45,
             cookie: String::new(),
+            debug: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KuaishouCfg {
+    pub enabled: bool,
+    /// Kuaishou live user id (the `u/<id>` part of live.kuaishou.com/u/<id>).
+    pub user_id: String,
+    /// Login cookie from live.kuaishou.com (required by Kuaishou now).
+    pub cookie: String,
+    pub retry_sec: i64,
+    pub debug: bool,
+}
+impl Default for KuaishouCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            user_id: String::new(),
+            cookie: String::new(),
+            retry_sec: 15,
             debug: false,
         }
     }
@@ -338,6 +362,8 @@ mod tests {
         assert_eq!(c.tts.dh_min_interval_ms, 10000);
         assert_eq!(c.read.drop_words, vec!["倒立", "翻跟斗"]);
         assert_eq!(c.read.vip_min_diamond, 0);
+        assert!(!c.kuaishou.enabled);
+        assert_eq!(c.kuaishou.retry_sec, 15);
         assert_eq!(c.ui.event_port, 8796);
         assert!(c.ui.event_enabled);
         assert_eq!(c.tts.bridge_tts_path, "/api/tts");

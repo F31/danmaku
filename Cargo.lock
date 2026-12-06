@@ -337,6 +337,7 @@ dependencies = [
  "danmaku-bilibili",
  "danmaku-core",
  "danmaku-douyin",
+ "danmaku-kuaishou",
  "danmaku-reader",
  "danmaku-tts",
  "danmaku-wechat",
@@ -383,6 +384,17 @@ dependencies = [
 name = "danmaku-http"
 version = "0.2.1"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "danmaku-kuaishou"
+version = "0.2.1"
+dependencies = [
+ "danmaku-core",
+ "danmaku-ws",
+ "rand",
+ "reqwest",
  "serde_json",
 ]
 

@@ -10,7 +10,7 @@
 
 ## 特性
 
-- 四平台：抖音（本地 `douyinLive` 服务）、B站（官方弹幕 WS）、YouTube（InnerTube 免 key）、视频号（CDP 读中控台 DOM）
+- 五平台：抖音（本地 `douyinLive` 服务）、B站（官方弹幕 WS）、YouTube（InnerTube 免 key）、视频号（CDP 读中控台 DOM）、快手（WS protobuf，需登录 Cookie；解析评论/点亮）
 - 策略管线：昵称缩写、屏蔽词/用户、去重、礼物连击聚合、VIP 打赏人插队、模板池、字数限制
 - 输出：数字人桥（按平台节流，`answer_only`/结构化礼物字段）与本地 TTS（语音桥 / SAPI 回退 + WinMM 播放）
 - 单进程、多线程、阻塞 IO（不依赖 tokio）；配置热加载；托盘与 console 指令
@@ -78,7 +78,7 @@ scripts\start-rust.cmd --test "你好"       :: 合成并播放一句后退出
 ## 配置
 
 复制 `config.example.json` 为 `config.json`（不入库）。主要字段：
-`douyin/bilibili/wechat/youtube.enabled` 与房间号、`tts.*`（output=dh|bridge|both、dh_url、
+`douyin/bilibili/wechat/youtube/kuaishou.enabled` 与房间号、`tts.*`（output=dh|bridge|both、dh_url、
 dh_min_interval_ms、volume、gap_seconds、latest_only、provider、bridge_base、bridge_tts_path、
 bridge_health_path、engine_health）、`ui.event_port`、`read.*`（各类朗读开关、屏蔽词、模板、
 VIP 阈值/时长、字数上限等）。修改后 2 秒内热加载（平台房号会热重连）。
@@ -90,6 +90,7 @@ VIP 阈值/时长、字数上限等）。修改后 2 秒内热加载（平台房
   请从上游获取后放到 `bin\douyinLive.exe`；`bin\config.example.yaml` 是它的配置示例，
   复制为 `bin\config.yaml`。启用 `douyin.auto_start` 时由程序自动拉起。
 - 视频号：带远程调试端口的 Edge（`scripts\启动调试浏览器.cmd`，端口 9223）
+- 快手：无需额外进程；需在 `config.json` 填 `kuaishou.user_id`（`live.kuaishou.com/u/<id>` 的 id）和登录 `kuaishou.cookie`（快手现要求登录）
 - 本地朗读：任意 **HTTP TTS 桥**——向 `tts.bridge_base + tts.bridge_tts_path`（默认 `/api/tts`）
   POST `{text}` 返回 WAV；健康检查 `tts.bridge_health_path`（默认 `/api/health`），可选 `tts.engine_health`。
   OmniVoice 只是可选的示例后端（`scripts\start-voice-services.ps1`），Rust 端不绑定具体引擎；未就绪时回退系统 SAPI。

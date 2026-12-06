@@ -28,6 +28,7 @@ pub fn platform_color(platform: &str) -> &'static str {
         "抖音" => CYAN,
         "B站" => MAGENTA,
         "视频号" => YELLOW,
+        "快手" => MAGENTA,
         _ => "",
     }
 }

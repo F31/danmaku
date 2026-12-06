@@ -11,6 +11,7 @@ use danmaku_core::event::Event;
 use danmaku_core::log::{plain, set_logfile, YELLOW};
 use danmaku_core::platform::Platform;
 use danmaku_douyin::DouyinClient;
+use danmaku_kuaishou::KuaishouClient;
 use danmaku_reader::{Action, DhThrottle, Policy};
 use danmaku_tts::Worker;
 use danmaku_wechat::WechatClient;
@@ -501,7 +502,10 @@ impl Shared {
                 || old.wechat.cdp_port != cfg.wechat.cdp_port
                 || old.youtube.enabled != cfg.youtube.enabled
                 || old.youtube.video_id != cfg.youtube.video_id
-                || old.youtube.channel != cfg.youtube.channel;
+                || old.youtube.channel != cfg.youtube.channel
+                || old.kuaishou.enabled != cfg.kuaishou.enabled
+                || old.kuaishou.user_id != cfg.kuaishou.user_id
+                || old.kuaishou.cookie != cfg.kuaishou.cookie;
             (dy, bili, structural)
         };
         if dy_room_changed {
@@ -821,6 +825,9 @@ fn main() {
                 parts.push(format!("YouTube:{t}"));
             }
         }
+        if cfg.kuaishou.enabled && !cfg.kuaishou.user_id.trim().is_empty() {
+            parts.push(format!("快手:{}", cfg.kuaishou.user_id.trim()));
+        }
         let list = if parts.is_empty() {
             "(无)".to_string()
         } else {
@@ -868,10 +875,18 @@ fn main() {
     }
     let sapi_ps1 = base.join("sapi_tts.ps1");
     let log_dir = base.join("logs");
+    // SAPI file naming context: Douyin room, else Kuaishou user id, else empty.
+    let initial_room = if !cfg.douyin.room_id.trim().is_empty() {
+        cfg.douyin.room_id.clone()
+    } else if cfg.kuaishou.enabled {
+        cfg.kuaishou.user_id.clone()
+    } else {
+        String::new()
+    };
 
     if let Some(text) = &args.test {
         let w = Arc::new(Worker::new(&cfg.tts, sapi_ps1, log_dir));
-        w.set_room_id(cfg.douyin.room_id.clone());
+        w.set_room_id(initial_room.clone());
         w.submit(text, "test", "high");
         let h = w.spawn();
         std::thread::sleep(Duration::from_secs(3));
@@ -884,7 +899,7 @@ fn main() {
         None
     } else {
         let w = Arc::new(Worker::new(&cfg.tts, sapi_ps1, log_dir));
-        w.set_room_id(cfg.douyin.room_id.clone());
+        w.set_room_id(initial_room.clone());
         let _ = w.spawn();
         Some(w)
     };
@@ -967,6 +982,18 @@ fn main() {
             }));
             started += 1;
         }
+    }
+    if cfg.kuaishou.enabled && !cfg.kuaishou.user_id.trim().is_empty() {
+        let client = KuaishouClient::new(
+            cfg.kuaishou.user_id.clone(),
+            cfg.kuaishou.clone(),
+            stop.clone(),
+        );
+        let s = shared.clone();
+        handles.push(std::thread::spawn(move || {
+            client.run(move |ed| s.dispatch(ed.platform, &ed.event));
+        }));
+        started += 1;
     }
 
     if started == 0 {

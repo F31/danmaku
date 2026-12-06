@@ -106,5 +106,12 @@
   "ui": {
     "event_port": 8796,
     "event_enabled": true
+  },
+  "kuaishou": {
+    "enabled": false,
+    "user_id": "",
+    "cookie": "",
+    "retry_sec": 15,
+    "debug": false
   }
 }

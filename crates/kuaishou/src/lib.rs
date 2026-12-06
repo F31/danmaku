@@ -1,0 +1,376 @@
+//! Kuaishou live danmaku protocol (pure parts): page stream-id extraction,
+//! GraphQL token/WS-URL parsing, protobuf encode (connect/heartbeat) and decode
+//! (comment / like), plus `page_id` generation. The WS/HTTP lifecycle is in
+//! `client.rs`.
+//!
+//! Protocol reference: live.kuaishou.com page + `WebSocketInfoQuery` GraphQL,
+//! binary protobuf frames (`Barrage`, `BarrageContent`, `BarrageMessage`).
+
+pub mod client;
+
+pub use client::KuaishouClient;
+
+use danmaku_core::event::Event;
+use rand::Rng;
+use serde_json::Value;
+
+// ── protobuf wire helpers ──
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PbVal {
+    Varint(u64),
+    Bytes(Vec<u8>),
+}
+
+fn read_varint(data: &[u8], i: &mut usize) -> Option<u64> {
+    let mut res = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let b = *data.get(*i)?;
+        *i += 1;
+        res |= ((b & 0x7f) as u64) << shift;
+        if b & 0x80 == 0 {
+            return Some(res);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
+pub fn pb_fields(data: &[u8]) -> Vec<(u64, u8, PbVal)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < data.len() {
+        let tag = match read_varint(data, &mut i) {
+            Some(t) => t,
+            None => break,
+        };
+        let field = tag >> 3;
+        let wt = (tag & 7) as u8;
+        let val = match wt {
+            0 => match read_varint(data, &mut i) {
+                Some(v) => PbVal::Varint(v),
+                None => break,
+            },
+            2 => {
+                let ln = match read_varint(data, &mut i) {
+                    Some(l) => l as usize,
+                    None => break,
+                };
+                if i + ln > data.len() {
+                    break;
+                }
+                let b = data[i..i + ln].to_vec();
+                i += ln;
+                PbVal::Bytes(b)
+            }
+            5 => {
+                if i + 4 > data.len() {
+                    break;
+                }
+                let b = data[i..i + 4].to_vec();
+                i += 4;
+                PbVal::Bytes(b)
+            }
+            1 => {
+                if i + 8 > data.len() {
+                    break;
+                }
+                let b = data[i..i + 8].to_vec();
+                i += 8;
+                PbVal::Bytes(b)
+            }
+            _ => break,
+        };
+        out.push((field, wt, val));
+    }
+    out
+}
+
+fn put_varint(out: &mut Vec<u8>, mut n: u64) {
+    loop {
+        let mut b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if n == 0 {
+            break;
+        }
+    }
+}
+
+fn field_varint(out: &mut Vec<u8>, field: u64, n: u64) {
+    put_varint(out, field << 3);
+    put_varint(out, n);
+}
+
+fn field_bytes(out: &mut Vec<u8>, field: u64, bytes: &[u8]) {
+    put_varint(out, (field << 3) | 2);
+    put_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+fn field_string(out: &mut Vec<u8>, field: u64, s: &str) {
+    field_bytes(out, field, s.as_bytes());
+}
+
+fn lossy(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn first_bytes(fields: Vec<(u64, u8, PbVal)>, want: u64) -> Option<Vec<u8>> {
+    fields.into_iter().find_map(|(f, _, v)| {
+        if f == want {
+            if let PbVal::Bytes(b) = v {
+                return Some(b);
+            }
+        }
+        None
+    })
+}
+
+// ── page / GraphQL ──
+
+/// Extract `live-stream-id="..."` (or JSON `"liveStreamId":"..."`) from the room page.
+pub fn extract_stream_id(html: &str) -> Option<String> {
+    for key in ["live-stream-id=\"", "\"liveStreamId\":\""] {
+        if let Some(pos) = html.find(key) {
+            let rest = &html[pos + key.len()..];
+            if let Some(end) = rest.find('"') {
+                let id = rest[..end].trim().to_string();
+                if !id.is_empty() {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `(token, webSocketUrl)` from the `WebSocketInfoQuery` response.
+pub fn parse_ws_info(v: &Value) -> Option<(String, String)> {
+    let info = v.get("data")?.get("webSocketInfo")?;
+    let token = info.get("token")?.as_str()?.to_string();
+    let url = info
+        .get("webSocketUrls")?
+        .as_array()?
+        .first()?
+        .as_str()?
+        .to_string();
+    if token.is_empty() || url.is_empty() {
+        None
+    } else {
+        Some((token, url))
+    }
+}
+
+/// Kuaishou `page_id`: 16 random chars + "_" + timestamp(ms).
+pub fn page_id(now_ms: u128) -> String {
+    const CHARS: &[u8] = b"bjectSymhasOwnProp-0123456789ABCDEFGHIJKLMNQRTUVWXYZ_dfgiklquvxz";
+    let mut rng = rand::thread_rng();
+    let s: String = (0..16)
+        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
+        .collect();
+    format!("{s}_{now_ms}")
+}
+
+/// Connect request: `{status:200, params:{token, live_id, page_id}}`.
+pub fn build_connect(token: &str, live_id: &str, page_id: &str) -> Vec<u8> {
+    let mut params = Vec::new();
+    field_string(&mut params, 1, token);
+    field_string(&mut params, 2, live_id);
+    field_string(&mut params, 7, page_id);
+    let mut req = Vec::new();
+    field_varint(&mut req, 1, 200);
+    field_bytes(&mut req, 3, &params);
+    req
+}
+
+/// Heartbeat: `{status:1, params:{timestamp_ms}}`.
+pub fn build_heartbeat(ts_ms: u64) -> Vec<u8> {
+    let mut params = Vec::new();
+    field_varint(&mut params, 1, ts_ms);
+    let mut req = Vec::new();
+    field_varint(&mut req, 1, 1);
+    field_bytes(&mut req, 3, &params);
+    req
+}
+
+/// Top-level `ResponseCommon.barrage_type` (field 1 varint).
+pub fn response_type(data: &[u8]) -> Option<u64> {
+    pb_fields(data).into_iter().find_map(|(f, wt, v)| {
+        if f == 1 && wt == 0 {
+            if let PbVal::Varint(n) = v {
+                return Some(n);
+            }
+        }
+        None
+    })
+}
+
+pub const TYPE_BARRAGE: u64 = 310;
+
+/// Decode a `BARRAGE` (310) frame into comment/like events.
+pub fn parse_barrage(data: &[u8]) -> Vec<Event> {
+    let mut out = Vec::new();
+    let content = match first_bytes(pb_fields(data), 3) {
+        Some(c) => c,
+        None => return out,
+    };
+    for (field, wt, val) in pb_fields(&content) {
+        if field == 5 && wt == 2 {
+            if let PbVal::Bytes(msg) = val {
+                if let Some(ev) = parse_message(&msg) {
+                    out.push(ev);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_message(msg: &[u8]) -> Option<Event> {
+    let mut nick = String::new();
+    let mut eid = String::new();
+    let mut content = String::new();
+    let mut ctype = 0u64;
+    for (f, wt, v) in pb_fields(msg) {
+        match (f, wt, v) {
+            (2, 2, PbVal::Bytes(a)) => {
+                for (f2, _, v2) in pb_fields(&a) {
+                    match (f2, v2) {
+                        (1, PbVal::Bytes(b)) => eid = lossy(&b),
+                        (2, PbVal::Bytes(b)) => nick = lossy(&b),
+                        _ => {}
+                    }
+                }
+            }
+            (3, 2, PbVal::Bytes(b)) => content = lossy(&b),
+            (7, 0, PbVal::Varint(x)) => ctype = x,
+            _ => {}
+        }
+    }
+    let uid = if eid.is_empty() { None } else { Some(eid) };
+    match ctype {
+        1 => {
+            let content = content.trim().to_string();
+            if nick.is_empty() || content.is_empty() {
+                None
+            } else {
+                Some(Event::Chat { nick, uid, content })
+            }
+        }
+        2 => {
+            if nick.is_empty() {
+                None
+            } else {
+                Some(Event::Like {
+                    nick,
+                    uid,
+                    count: 1,
+                })
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pb_len(field: u64, bytes: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        field_bytes(&mut v, field, bytes);
+        v
+    }
+    fn pb_int(field: u64, n: u64) -> Vec<u8> {
+        let mut v = Vec::new();
+        field_varint(&mut v, field, n);
+        v
+    }
+    fn message(name: &str, eid: &str, content: &str, ctype: u64) -> Vec<u8> {
+        let mut audience = pb_len(2, name.as_bytes());
+        audience.extend(pb_len(1, eid.as_bytes()));
+        let mut m = pb_len(2, &audience);
+        m.extend(pb_len(3, content.as_bytes()));
+        m.extend(pb_int(7, ctype));
+        m
+    }
+
+    #[test]
+    fn stream_id_and_ws_info() {
+        let html = r#"<div live-stream-id="abc123xyz"></div>"#;
+        assert_eq!(extract_stream_id(html).as_deref(), Some("abc123xyz"));
+        let json_html = r#"{"liveStreamId":"jsonid"}"#;
+        assert_eq!(extract_stream_id(json_html).as_deref(), Some("jsonid"));
+        assert!(extract_stream_id("<html></html>").is_none());
+
+        let v =
+            json!({"data":{"webSocketInfo":{"token":"tk","webSocketUrls":["wss://ws.example/x"]}}});
+        assert_eq!(
+            parse_ws_info(&v),
+            Some(("tk".to_string(), "wss://ws.example/x".to_string()))
+        );
+    }
+
+    #[test]
+    fn connect_and_heartbeat_encoding() {
+        let c = build_connect("tok", "stream1", "page_1");
+        let common = pb_fields(&c);
+        assert_eq!(common[0].0, 1);
+        assert_eq!(common[0].2, PbVal::Varint(200));
+        let params = first_bytes(common, 3).unwrap();
+        let fields = pb_fields(&params);
+        assert_eq!(first_bytes(fields.clone(), 1), Some(b"tok".to_vec()));
+        assert_eq!(first_bytes(fields, 2), Some(b"stream1".to_vec()));
+
+        let hb = build_heartbeat(1700000000000);
+        let fields = pb_fields(&hb);
+        assert_eq!(fields[0].2, PbVal::Varint(1));
+        let p = first_bytes(fields, 3).unwrap();
+        assert_eq!(pb_fields(&p)[0].2, PbVal::Varint(1700000000000));
+    }
+
+    #[test]
+    fn barrage_comment_and_like() {
+        let chat = message("小歪", "eid1", "我都忘了", 1);
+        let like = message("点赞的人", "eid2", "", 2);
+        let mut content = Vec::new();
+        content.extend(pb_len(1, b"4772")); // audience_num (ignored)
+        content.extend(pb_len(5, &chat));
+        content.extend(pb_len(5, &like));
+        let mut barrage = pb_int(1, TYPE_BARRAGE);
+        barrage.extend(pb_len(3, &content));
+
+        let events = parse_barrage(&barrage);
+        assert_eq!(
+            events,
+            vec![
+                Event::Chat {
+                    nick: "小歪".into(),
+                    uid: Some("eid1".into()),
+                    content: "我都忘了".into()
+                },
+                Event::Like {
+                    nick: "点赞的人".into(),
+                    uid: Some("eid2".into()),
+                    count: 1
+                },
+            ]
+        );
+        // Non-barraga frame shape yields nothing useful.
+        assert!(parse_barrage(&pb_int(1, 300)).is_empty());
+    }
+
+    #[test]
+    fn response_type_decoding() {
+        assert_eq!(response_type(&pb_int(1, TYPE_BARRAGE)), Some(TYPE_BARRAGE));
+        assert_eq!(response_type(&[]), None);
+    }
+}

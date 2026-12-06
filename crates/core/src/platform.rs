@@ -1,5 +1,5 @@
 //! Platform identifiers. The wire strings are part of the contract (ADR-004 / RULES):
-//! `抖音`, `bilibili`, `YouTube`, `视频号`. Bilibili *logs* may also use `B站`.
+//! `抖音`, `bilibili`, `YouTube`, `视频号`, `快手`. Bilibili *logs* may also use `B站`.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -11,6 +11,7 @@ pub enum Platform {
     Bilibili,
     YouTube,
     WeChat,
+    Kuaishou,
 }
 
 impl Platform {
@@ -21,6 +22,7 @@ impl Platform {
             Platform::Bilibili => "bilibili",
             Platform::YouTube => "YouTube",
             Platform::WeChat => "视频号",
+            Platform::Kuaishou => "快手",
         }
     }
 
@@ -31,6 +33,7 @@ impl Platform {
             "bilibili" | "B站" => Some(Platform::Bilibili),
             "YouTube" => Some(Platform::YouTube),
             "视频号" => Some(Platform::WeChat),
+            "快手" => Some(Platform::Kuaishou),
             _ => None,
         }
     }
@@ -53,6 +56,7 @@ mod tests {
             Platform::Bilibili,
             Platform::YouTube,
             Platform::WeChat,
+            Platform::Kuaishou,
         ] {
             assert_eq!(Platform::from_wire(p.as_str()), Some(p));
         }
