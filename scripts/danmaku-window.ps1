@@ -14,6 +14,7 @@ try {
 } catch {}
 
 $script:events = New-Object System.Collections.ArrayList
+$script:pendingRows = New-Object System.Collections.ArrayList
 $script:paused = $false
 $script:client = $null
 $script:stream = $null
@@ -55,7 +56,10 @@ $top.Controls.Add($lbl) | Out-Null
 $txt = New-Object System.Windows.Forms.TextBox
 $txt.Width = 160
 $txt.Margin = New-Object System.Windows.Forms.Padding(0, 6, 4, 0)
-$txt.add_TextChanged({ Refresh-View })
+$txt.add_TextChanged({
+  $script:searchTimer.Stop()
+  $script:searchTimer.Start()
+})
 $top.Controls.Add($txt) | Out-Null
 
 $btnPause = New-Object System.Windows.Forms.Button
@@ -64,13 +68,14 @@ $btnPause.AutoSize = $true
 $btnPause.add_Click({
   $script:paused = -not $script:paused
   $btnPause.Text = if ($script:paused) { '继续' } else { '暂停' }
+  if (-not $script:paused) { Refresh-View }
 })
 $top.Controls.Add($btnPause) | Out-Null
 
 $btnClear = New-Object System.Windows.Forms.Button
 $btnClear.Text = '清空'
 $btnClear.AutoSize = $true
-$btnClear.add_Click({ $script:events.Clear(); $list.Items.Clear() })
+$btnClear.add_Click({ $script:events.Clear(); $script:pendingRows.Clear(); $list.Items.Clear() })
 $top.Controls.Add($btnClear) | Out-Null
 
 $btnCopy = New-Object System.Windows.Forms.Button
@@ -105,6 +110,9 @@ $list.View = 'Details'
 $list.FullRowSelect = $true
 $list.GridLines = $true
 $list.HideSelection = $false
+# Reduce repaint flicker (protected Control.DoubleBuffered).
+$dbProp = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic')
+if ($dbProp) { $dbProp.SetValue($list, $true) }
 $list.Columns.Add('时间', 72) | Out-Null
 $list.Columns.Add('平台', 80) | Out-Null
 $list.Columns.Add('类型', 90) | Out-Null
@@ -137,22 +145,44 @@ function Pass-Filter([string]$kind, [string]$platform, [string]$content, [string
 }
 
 function Add-Row($ev) {
-  if (-not (Pass-Filter $ev.kind $ev.platform $ev.content $ev.uid)) { return }
-  $it = New-Object System.Windows.Forms.ListViewItem($ev.time)
-  $it.SubItems.Add($ev.platform) | Out-Null
-  $it.SubItems.Add($ev.kind) | Out-Null
-  $it.SubItems.Add($ev.uid) | Out-Null
-  $it.SubItems.Add($ev.content) | Out-Null
-  if ($KindColor.ContainsKey($ev.kind)) { $it.ForeColor = $KindColor[$ev.kind] }
-  # Newest first; keep at most $MaxEvents rows on screen.
-  $list.Items.Insert(0, $it) | Out-Null
+  [void]$script:pendingRows.Add($ev)
+}
+
+# Apply queued rows once per tick: batch repaint, keep newest first, preserve
+# the reader's scroll position unless they are already at the top.
+function Flush-Rows {
+  if ($script:pendingRows.Count -eq 0) { return }
+  $rows = @($script:pendingRows)
+  $script:pendingRows.Clear()
+  $top = 0
+  try { if ($list.TopItem) { $top = $list.TopItem.Index } } catch {}
+  $added = 0
+  $list.BeginUpdate()
+  foreach ($ev in $rows) {
+    if (-not (Pass-Filter $ev.kind $ev.platform $ev.content $ev.uid)) { continue }
+    $it = New-Object System.Windows.Forms.ListViewItem($ev.time)
+    $it.SubItems.Add($ev.platform) | Out-Null
+    $it.SubItems.Add($ev.kind) | Out-Null
+    $it.SubItems.Add($ev.uid) | Out-Null
+    $it.SubItems.Add($ev.content) | Out-Null
+    if ($KindColor.ContainsKey($ev.kind)) { $it.ForeColor = $KindColor[$ev.kind] }
+    $list.Items.Insert(0, $it) | Out-Null
+    $added++
+  }
   while ($list.Items.Count -gt $MaxEvents) { $list.Items.RemoveAt($list.Items.Count - 1) }
-  if ($auto.Checked -and $list.Items.Count -gt 0) {
-    $list.EnsureVisible(0)
+  $list.EndUpdate()
+  if ($added -gt 0) {
+    if ($auto.Checked -and $top -le 0) {
+      $list.EnsureVisible(0)
+    } elseif ($top -gt 0) {
+      $target = [Math]::Min($top + $added, $list.Items.Count - 1)
+      try { $list.TopItem = $list.Items[$target] } catch { try { $list.EnsureVisible($target) } catch {} }
+    }
   }
 }
 
 function Refresh-View {
+  $script:pendingRows.Clear()
   $list.BeginUpdate()
   $list.Items.Clear()
   $n = $script:events.Count
@@ -237,16 +267,25 @@ function Read-Feed {
   }
 }
 
+$script:searchTimer = New-Object System.Windows.Forms.Timer
+$script:searchTimer.Interval = 250
+$script:searchTimer.add_Tick({
+  $script:searchTimer.Stop()
+  Refresh-View
+})
+
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 120
 $timer.add_Tick({
   Ensure-Feed
   Read-Feed
+  Flush-Rows
 })
 $timer.Start()
 
 $form.add_FormClosing({
   $timer.Stop()
+  if ($script:searchTimer) { $script:searchTimer.Stop() }
   Disconnect-Feed
   try { Remove-Item $script:WinPidFile -Force -ErrorAction SilentlyContinue } catch {}
   try { $mutex.ReleaseMutex() } catch {}
