@@ -18,8 +18,9 @@ use danmaku_youtube::YouTubeClient;
 use event_hub::EventHub;
 use reqwest::blocking::Client;
 use serde_json::{json, Map, Value};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -76,8 +77,72 @@ fn persist(base: &Path, cfg: &Config) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DouyinScope {
+    room: String,
+    generation: u32,
+}
+
+static NEXT_SOCIAL_EVENT: AtomicU64 = AtomicU64::new(1);
+
+fn nai_social_id(action: &Action, unix_ms: u128) -> String {
+    if action.tag == "gift" {
+        if let Some(group) = action.extra.get("gift_group").and_then(Value::as_str) {
+            let mut hash = DefaultHasher::new();
+            group.hash(&mut hash);
+            return format!("gift-{:016x}", hash.finish());
+        }
+    }
+    let serial = NEXT_SOCIAL_EVENT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{unix_ms}-{serial}", std::process::id())
+}
+
+fn nai_loopback(url: &str, protocol: &str) -> bool {
+    match protocol {
+        "auto" => url.trim_end_matches('/') == "http://127.0.0.1:8796",
+        "nai_v1" => reqwest::Url::parse(url).is_ok_and(|url| {
+            url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.path() == "/"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        }),
+        _ => false,
+    }
+}
+
+fn nai_social_payload(
+    action: &Action,
+    scope: &DouyinScope,
+    unix_ms: u64,
+    event_id: &str,
+) -> Option<Value> {
+    let nick = action.extra.get("nick")?.as_str()?;
+    let mut body = json!({
+        "version": 1, "source": "danmaku", "platform": "抖音", "kind": action.tag,
+        "room": scope.room, "generation": scope.generation, "occurred_at_ms": unix_ms,
+        "event_id": event_id, "nick": nick,
+    });
+    if let Some(uid) = action.extra.get("uid").and_then(Value::as_str) {
+        body["uid"] = json!(uid);
+    }
+    match action.tag.as_str() {
+        "join" => {}
+        "gift" => {
+            body["gift_item"] = action.extra.get("gift_item")?.clone();
+            body["gift_num"] = action.extra.get("gift_num")?.clone();
+            body["settled"] = json!(true);
+        }
+        _ => return None,
+    }
+    Some(body)
+}
+
 struct Shared {
     policy: Mutex<Policy>,
+    douyin_scope: Mutex<Option<DouyinScope>>,
     dh: Mutex<DhThrottle>,
     worker: Option<Arc<Worker>>,
     cfg: Mutex<Config>,
@@ -114,6 +179,7 @@ impl Shared {
             .unwrap_or_else(|_| Client::new());
         Self {
             policy: Mutex::new(policy),
+            douyin_scope: Mutex::new(None),
             dh: Mutex::new(dh),
             worker,
             cfg: Mutex::new(cfg),
@@ -129,20 +195,42 @@ impl Shared {
         }
     }
 
-    fn exec(&self, actions: Vec<Action>) {
+    fn exec(&self, actions: Vec<Action>, scope: Option<&DouyinScope>) {
         if self.print_only {
             return;
         }
-        let (output, dh_url, interval) = {
+        let (output, dh_url, dh_protocol, interval) = {
             let c = self.cfg.lock().unwrap();
             (
                 c.tts.output.to_lowercase(),
                 c.tts.dh_url.clone(),
+                c.tts.dh_protocol.clone(),
                 c.tts.dh_min_interval_ms as f64 / 1000.0,
             )
         };
-        for a in actions {
-            if output == "dh" || output == "both" {
+        for mut a in actions {
+            if (output == "dh" || output == "both")
+                && (dh_protocol == "nai_v1" || nai_loopback(&dh_url, &dh_protocol))
+                && matches!(a.tag.as_str(), "join" | "gift")
+            {
+                let utc = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+                if let Some((scope, time)) = scope
+                    .zip(utc)
+                    .filter(|_| nai_loopback(&dh_url, &dh_protocol))
+                {
+                    let id = nai_social_id(&a, time.as_millis());
+                    if let Some(body) = nai_social_payload(&a, scope, time.as_millis() as u64, &id)
+                    {
+                        self.post_dh(&body, &dh_url);
+                    }
+                }
+            } else if output == "dh" || output == "both" {
+                if let Some(scope) = scope.filter(|_| nai_loopback(&dh_url, &dh_protocol)) {
+                    if a.extra.get("platform").and_then(Value::as_str) == Some("抖音") {
+                        a.extra["room"] = json!(scope.room);
+                        a.extra["generation"] = json!(scope.generation);
+                    }
+                }
                 let direct =
                     a.priority == "vip" || !a.tag.starts_with("comment") || interval <= 0.0;
                 if direct {
@@ -179,41 +267,66 @@ impl Shared {
             .to_string();
             hub.publish(&line);
         }
-        let actions = {
+        let (actions, scope) = {
+            let scope = self.douyin_scope.lock().unwrap();
             let mut p = self.policy.lock().unwrap();
-            p.handle(platform, event, now_secs())
+            let scope = if platform == Platform::Douyin {
+                scope.clone()
+            } else {
+                None
+            };
+            (p.handle(platform, event, now_secs()), scope)
         };
-        self.exec(actions);
+        self.exec(actions, scope.as_ref());
+    }
+
+    fn set_douyin_scope(&self, next: Option<DouyinScope>) {
+        let mut scope = self.douyin_scope.lock().unwrap();
+        if *scope != next {
+            self.policy.lock().unwrap().clear_douyin_combos();
+            self.dh
+                .lock()
+                .unwrap()
+                .clear_platform(Platform::Douyin.as_str());
+            *scope = next;
+        }
     }
 
     fn dh_say(&self, text: &str, priority: &str, extra: &Value, dh_url: &str) {
-        let base = dh_url.trim_end_matches('/');
         let mut map = Map::new();
         map.insert("text".into(), json!(text));
         map.insert("priority".into(), json!(priority));
         if let Value::Object(e) = extra {
             for (k, v) in e {
-                map.insert(k.clone(), v.clone());
+                if k != "gift_group" {
+                    map.insert(k.clone(), v.clone());
+                }
             }
         }
-        let body = Value::Object(map);
+        self.post_dh(&Value::Object(map), dh_url);
+    }
+
+    fn post_dh(&self, body: &Value, dh_url: &str) {
+        let base = dh_url.trim_end_matches('/');
         match self
             .client
             .post(format!("{base}/api/danmaku"))
-            .json(&body)
+            .json(body)
             .timeout(Duration::from_secs(3))
             .send()
         {
             Ok(resp) => {
-                let queued = resp
-                    .json::<Value>()
-                    .ok()
-                    .and_then(|j| j.get("queued").and_then(|b| b.as_bool()))
-                    .unwrap_or(false);
-                if queued {
+                let reply = resp.json::<Value>().unwrap_or(Value::Null);
+                let reason = reply["reason"].as_str();
+                if reply["queued"].as_bool() == Some(true) || reason == Some("duplicate") {
                     self.dh_idle.store(false, Ordering::SeqCst);
                 } else if !self.dh_idle.swap(true, Ordering::SeqCst) {
-                    plain("[DH] 数字人未连线/未入队, 弹幕暂不转发", YELLOW, "\n");
+                    let notice = if reason == Some("scope_mismatch") {
+                        "[DH] 抖音房间或连接代次已变，请在 NAI 直播页关闭并重新开启弹幕接收"
+                    } else {
+                        "[DH] 数字人未连线/未入队, 弹幕暂不转发"
+                    };
+                    plain(notice, YELLOW, "\n");
                 }
             }
             Err(_) => {
@@ -226,12 +339,13 @@ impl Shared {
 
     fn tick(&self) {
         let now = now_secs();
-        let actions = {
+        let (actions, scope) = {
+            let scope = self.douyin_scope.lock().unwrap();
             let mut p = self.policy.lock().unwrap();
-            p.flush_douyin(now)
+            (p.flush_douyin(now), scope.clone())
         };
         if !actions.is_empty() {
-            self.exec(actions);
+            self.exec(actions, scope.as_ref());
         }
         let next = {
             let mut d = self.dh.lock().unwrap();
@@ -668,7 +782,16 @@ fn main() {
         );
         let s = shared.clone();
         handles.push(std::thread::spawn(move || {
-            client.run(move |ed| s.dispatch(ed.platform, &ed.event));
+            client.run_scoped(move |room, generation, event| {
+                let scope = event.as_ref().map(|_| DouyinScope {
+                    room: room.to_owned(),
+                    generation,
+                });
+                s.set_douyin_scope(scope);
+                if let Some(event) = event {
+                    s.dispatch(event.platform, &event.event);
+                }
+            });
         }));
         started += 1;
     }
@@ -974,5 +1097,45 @@ mod tests {
         assert_eq!(bodies[0]["text"], "one");
         assert_eq!(bodies[1]["text"], "two");
         assert_eq!(bodies[1]["priority"], "normal");
+    }
+}
+
+#[cfg(test)]
+mod nai_social_tests {
+    use super::*;
+
+    #[test]
+    fn nai_forwards_scoped_settlement_with_uid_and_without_legacy_fields() {
+        let scope = DouyinScope {
+            room: "room1".into(),
+            generation: 2,
+        };
+        let mut action = Action {
+            text: "legacy template".into(),
+            tag: "gift".into(),
+            priority: "high".into(),
+            extra: json!({"nick":"示例","uid":"private","gift_group":"42","gift_item":"小心心","gift_num":7}),
+        };
+        let id = nai_social_id(&action, 123);
+        assert_eq!(id, nai_social_id(&action, 124));
+        let gift = nai_social_payload(&action, &scope, 123, &id).unwrap();
+        assert_eq!(gift["room"], "room1");
+        assert_eq!(gift["generation"], 2);
+        assert_eq!(gift["gift_num"], 7);
+        assert_eq!(gift["settled"], true);
+        assert!(
+            gift.get("text").is_none()
+                && gift["uid"] == "private"
+                && gift.get("gift_group").is_none()
+        );
+        action.tag = "join".into();
+        let join = nai_social_payload(&action, &scope, 123, "join1").unwrap();
+        assert_eq!(join["kind"], "join");
+        assert!(join.get("gift_num").is_none());
+        assert_ne!(nai_social_id(&action, 124), nai_social_id(&action, 124));
+        assert!(nai_loopback("http://127.0.0.1:8796/", "auto"));
+        assert!(nai_loopback("http://127.0.0.1:55123", "nai_v1"));
+        assert!(!nai_loopback("http://example.test:55123", "nai_v1"));
+        assert!(!nai_loopback("http://127.0.0.1:8795", "auto"));
     }
 }

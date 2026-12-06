@@ -7,7 +7,10 @@ use danmaku_core::config::TtsCfg;
 use danmaku_core::log::{plain, GREEN, RED};
 use reqwest::blocking::Client;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Keep at most this many `sapi_*.wav` files (oldest pruned after each synth).
+const SAPI_KEEP: usize = 5;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -280,7 +283,35 @@ fn sapi_synth(cfg: &EngineCfg, text: &str) -> Option<Vec<u8>> {
         &[("DANMAKU_TEXT", text.to_string())],
         Duration::from_secs(cfg.timeout),
     );
-    std::fs::read(&out).ok()
+    let data = std::fs::read(&out).ok();
+    prune_sapi_files(&cfg.log_dir, SAPI_KEEP);
+    data
+}
+
+/// Delete the oldest `sapi_<ms>.wav` files, keeping the newest `keep`.
+fn prune_sapi_files(dir: &Path, keep: usize) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut files: Vec<(u128, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let stamp = name
+            .strip_prefix("sapi_")
+            .and_then(|s| s.strip_suffix(".wav"))
+            .and_then(|s| s.parse::<u128>().ok());
+        if let Some(ms) = stamp {
+            files.push((ms, entry.path()));
+        }
+    }
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|f| std::cmp::Reverse(f.0)); // newest first
+    for (_, path) in files.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn resolve_engine(provider: &str, bridge_ok: Option<bool>, retry_at: f64) -> &'static str {
@@ -454,5 +485,37 @@ mod tests {
         assert_eq!(resolve_engine("auto", Some(false), future), "sapi");
         // retry time passed -> try bridge again
         assert_eq!(resolve_engine("auto", Some(false), 0.0), "bridge");
+    }
+
+    #[test]
+    fn sapi_files_keep_only_newest() {
+        let dir = std::env::temp_dir().join(format!("dm_sapi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 1..=8u128 {
+            std::fs::write(dir.join(format!("sapi_{i}.wav")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("keep.log"), b"x").unwrap();
+
+        prune_sapi_files(&dir, 5);
+
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "keep.log",
+                "sapi_4.wav",
+                "sapi_5.wav",
+                "sapi_6.wav",
+                "sapi_7.wav",
+                "sapi_8.wav"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

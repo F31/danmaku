@@ -155,6 +155,7 @@ impl TemplatePicker {
 }
 
 struct DyAgg {
+    source_group: Option<String>,
     name: String,
     uid: Option<String>,
     item: String,
@@ -385,11 +386,21 @@ impl Policy {
     }
 
     fn flush_dy_key(&mut self, key: &str) -> Vec<Action> {
-        if let Some(ent) = self.dy.remove(key) {
-            self.voice_gift(&ent.name, &ent.item, ent.num, ent.value, ent.uid.as_deref())
-        } else {
-            Vec::new()
+        let Some(ent) = self.dy.remove(key) else {
+            return Vec::new();
+        };
+        let mut actions =
+            self.voice_gift(&ent.name, &ent.item, ent.num, ent.value, ent.uid.as_deref());
+        if let Some(group) = ent.source_group {
+            for action in &mut actions {
+                action.extra["gift_group"] = json!(group);
+            }
         }
+        actions
+    }
+
+    pub fn clear_douyin_combos(&mut self) {
+        self.dy.clear();
     }
 
     pub fn flush_douyin(&mut self, now: f64) -> Vec<Action> {
@@ -439,6 +450,7 @@ impl Policy {
                     self.dy.insert(
                         gid.clone(),
                         DyAgg {
+                            source_group: group_id.filter(|id| !id.is_empty()).map(str::to_owned),
                             name: nick.to_string(),
                             uid: uid.map(|s| s.to_string()),
                             item: item.to_string(),
@@ -570,7 +582,7 @@ impl Policy {
                     None,
                     "",
                 );
-                let extra = Self::extra(&[("uid", json!(uid))]);
+                let extra = Self::extra(&[("uid", json!(uid)), ("nick", json!(nick))]);
                 vec![self.speak(&text, "join", "low", extra)]
             }
             Event::Follow { nick, uid } => {

@@ -244,6 +244,7 @@ pub struct DouyinClient {
     stop: Arc<AtomicBool>,
     reconnect: Arc<AtomicBool>,
     spawned: bool,
+    generation: u32,
 }
 
 impl DouyinClient {
@@ -263,6 +264,7 @@ impl DouyinClient {
             stop,
             reconnect,
             spawned: false,
+            generation: 0,
         }
     }
 
@@ -294,7 +296,16 @@ impl DouyinClient {
     }
 
     /// Blocking run loop; `sink` receives normalized events. Returns when stopped.
-    pub fn run(mut self, sink: impl FnMut(EventData)) {
+    pub fn run(self, mut sink: impl FnMut(EventData)) {
+        self.run_scoped(|_, _, event| {
+            if let Some(event) = event {
+                sink(event);
+            }
+        });
+    }
+
+    /// Events carry the connected room snapshot; None marks the session ending.
+    pub fn run_scoped(mut self, sink: impl FnMut(&str, u32, Option<EventData>)) {
         self.run_inner(sink);
         // Reap the collector only if this process started it (not a shared instance).
         if self.spawned {
@@ -302,7 +313,7 @@ impl DouyinClient {
         }
     }
 
-    fn run_inner(&mut self, mut sink: impl FnMut(EventData)) {
+    fn run_inner(&mut self, mut sink: impl FnMut(&str, u32, Option<EventData>)) {
         if !self.cfg.auto_start {
             probe_status(&self.http_base(), &self.room());
         }
@@ -372,12 +383,20 @@ impl DouyinClient {
         }
     }
 
-    fn session(&mut self, sink: &mut impl FnMut(EventData)) -> Result<SessionEnd, WsError> {
+    fn session(
+        &mut self,
+        sink: &mut impl FnMut(&str, u32, Option<EventData>),
+    ) -> Result<SessionEnd, WsError> {
         let room = self.room();
         let url = ws_url(&self.ws_base(), &room);
         let mut ws = WsClient::new(&url, None, format!("dy:{room}"))
             .map_err(|e| WsError::Parse(e.to_string()))?;
         ws.connect(Duration::from_secs(15))?;
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| WsError::Parse("connection generation exhausted".into()))?;
+        let generation = self.generation;
         platform_log(
             "抖音",
             &format!("弹幕流已连接 {url}"),
@@ -409,10 +428,14 @@ impl DouyinClient {
                         continue;
                     }
                     match parse_message(&data) {
-                        Parsed::Event(ev) => sink(EventData {
-                            platform: Platform::Douyin,
-                            event: ev,
-                        }),
+                        Parsed::Event(ev) => sink(
+                            &room,
+                            generation,
+                            Some(EventData {
+                                platform: Platform::Douyin,
+                                event: ev,
+                            }),
+                        ),
                         Parsed::System {
                             code,
                             message,
@@ -441,6 +464,7 @@ impl DouyinClient {
             }
         };
         ws.close();
+        sink(&room, generation, None);
         result
     }
 
