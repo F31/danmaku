@@ -399,6 +399,7 @@ dependencies = [
 name = "danmaku-tts"
 version = "0.2.1"
 dependencies = [
+ "chrono",
  "danmaku-core",
  "reqwest",
  "serde_json",

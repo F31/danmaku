@@ -389,6 +389,9 @@ impl Shared {
                 *r = cfg.douyin.room_id.clone();
             }
             self.douyin_reconnect.store(true, Ordering::SeqCst);
+            if let Some(w) = &self.worker {
+                w.set_room_id(cfg.douyin.room_id.clone());
+            }
             self.policy.lock().unwrap().clear_douyin();
             self.dh.lock().unwrap().clear_platform("抖音");
             plain(
@@ -739,6 +742,7 @@ fn main() {
 
     if let Some(text) = &args.test {
         let w = Arc::new(Worker::new(&cfg.tts, sapi_ps1, log_dir));
+        w.set_room_id(cfg.douyin.room_id.clone());
         w.submit(text, "test", "high");
         let h = w.spawn();
         std::thread::sleep(Duration::from_secs(3));
@@ -751,6 +755,7 @@ fn main() {
         None
     } else {
         let w = Arc::new(Worker::new(&cfg.tts, sapi_ps1, log_dir));
+        w.set_room_id(cfg.douyin.room_id.clone());
         let _ = w.spawn();
         Some(w)
     };

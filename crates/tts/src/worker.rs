@@ -9,10 +9,11 @@ use reqwest::blocking::Client;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// Keep at most this many `sapi_*.wav` files (oldest pruned after each synth).
-const SAPI_KEEP: usize = 5;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+/// Keep at most this many synthesized voice WAVs (oldest pruned after each synth).
+const VOICE_KEEP: usize = 5;
+static VOICE_SEQ: AtomicU64 = AtomicU64::new(0);
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -27,6 +28,8 @@ struct EngineCfg {
     sapi_voice: String,
     sapi_ps1: PathBuf,
     log_dir: PathBuf,
+    /// Current Douyin room id, used in synthesized WAV file names.
+    room: Arc<RwLock<String>>,
     min_interval: f64,
     low_interval: f64,
     timeout: u64,
@@ -37,13 +40,6 @@ fn now_secs() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
-}
-
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
 }
 
 pub struct Worker {
@@ -59,6 +55,7 @@ pub struct Worker {
 
 impl Worker {
     pub fn new(cfg: &TtsCfg, sapi_ps1: PathBuf, log_dir: PathBuf) -> Self {
+        let room = Arc::new(RwLock::new(String::new()));
         Self {
             high: Arc::new(BoundedQueue::new(cfg.max_queue.max(1) as usize)),
             low: Arc::new(BoundedQueue::new(4)),
@@ -76,10 +73,18 @@ impl Worker {
                 sapi_voice: cfg.sapi_voice.clone(),
                 sapi_ps1,
                 log_dir,
+                room,
                 min_interval: (cfg.min_interval_ms.max(0) as f64) / 1000.0,
                 low_interval: (cfg.low_priority_min_interval_ms.max(0) as f64) / 1000.0,
                 timeout: cfg.timeout_sec.max(1) as u64,
             },
+        }
+    }
+
+    /// Update the room id used in synthesized WAV file names (hot room switch).
+    pub fn set_room_id(&self, room: impl Into<String>) {
+        if let Ok(mut r) = self.cfg.room.write() {
+            *r = room.into();
         }
     }
 
@@ -263,7 +268,27 @@ fn run_powershell(
 
 fn sapi_synth(cfg: &EngineCfg, text: &str) -> Option<Vec<u8>> {
     let _ = std::fs::create_dir_all(&cfg.log_dir);
-    let out = cfg.log_dir.join(format!("sapi_{}.wav", now_ms()));
+    let room = cfg
+        .room
+        .read()
+        .map(|g| g.trim().to_string())
+        .unwrap_or_default();
+    let room: String = if room.is_empty() {
+        "unknown".to_string()
+    } else {
+        room.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let seq = VOICE_SEQ.fetch_add(1, Ordering::Relaxed) % 10_000;
+    let out = cfg.log_dir.join(format!("{room}-{stamp}-{seq:04}.wav"));
     let mut args = vec![
         "-NoProfile".to_string(),
         "-ExecutionPolicy".to_string(),
@@ -284,32 +309,51 @@ fn sapi_synth(cfg: &EngineCfg, text: &str) -> Option<Vec<u8>> {
         Duration::from_secs(cfg.timeout),
     );
     let data = std::fs::read(&out).ok();
-    prune_sapi_files(&cfg.log_dir, SAPI_KEEP);
+    prune_voice_files(&cfg.log_dir, VOICE_KEEP);
     data
 }
 
-/// Delete the oldest `sapi_<ms>.wav` files, keeping the newest `keep`.
-fn prune_sapi_files(dir: &Path, keep: usize) {
+/// Delete the oldest `<room>-<YYYYMMDDHHMMSSmmm>-<seq>.wav` files, keeping the
+/// newest `keep`. Legacy `sapi_<ms>.wav` files are removed unconditionally.
+fn prune_voice_files(dir: &Path, keep: usize) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
     };
-    let mut files: Vec<(u128, PathBuf)> = Vec::new();
+    // (date-stamp, sequence, path)
+    let mut files: Vec<(String, String, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        let stamp = name
-            .strip_prefix("sapi_")
-            .and_then(|s| s.strip_suffix(".wav"))
-            .and_then(|s| s.parse::<u128>().ok());
-        if let Some(ms) = stamp {
-            files.push((ms, entry.path()));
+        if let Some(stem) = name.strip_suffix(".wav") {
+            if let Some(ms) = stem.strip_prefix("sapi_") {
+                if ms.parse::<u128>().is_ok() {
+                    let _ = std::fs::remove_file(entry.path()); // legacy name
+                }
+                continue;
+            }
+        }
+        let stem = match name.strip_suffix(".wav") {
+            Some(s) => s,
+            None => continue,
+        };
+        let mut parts = stem.splitn(3, '-');
+        let (stamp, seq) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(_room), Some(s), Some(q)) if !_room.is_empty() => (s, q),
+            _ => continue,
+        };
+        if stamp.len() == 17
+            && stamp.chars().all(|c| c.is_ascii_digit())
+            && !seq.is_empty()
+            && seq.chars().all(|c| c.is_ascii_digit())
+        {
+            files.push((stamp.to_string(), seq.to_string(), entry.path()));
         }
     }
     if files.len() <= keep {
         return;
     }
-    files.sort_by_key(|f| std::cmp::Reverse(f.0)); // newest first
-    for (_, path) in files.into_iter().skip(keep) {
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1))); // newest first
+    for (_, _, path) in files.into_iter().skip(keep) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -488,34 +532,36 @@ mod tests {
     }
 
     #[test]
-    fn sapi_files_keep_only_newest() {
-        let dir = std::env::temp_dir().join(format!("dm_sapi_{}", std::process::id()));
+    fn voice_files_keep_only_newest_and_drop_legacy() {
+        let dir = std::env::temp_dir().join(format!("dm_voice_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for i in 1..=8u128 {
-            std::fs::write(dir.join(format!("sapi_{i}.wav")), b"x").unwrap();
+        for i in 1..=8u32 {
+            let stamp = format!("20260101000000{i:03}");
+            std::fs::write(dir.join(format!("991503722624-{stamp}-{i:04}.wav")), b"x").unwrap();
         }
+        std::fs::write(dir.join("sapi_1.wav"), b"x").unwrap(); // legacy
         std::fs::write(dir.join("keep.log"), b"x").unwrap();
 
-        prune_sapi_files(&dir, 5);
+        prune_voice_files(&dir, 5);
 
-        let mut left: Vec<String> = std::fs::read_dir(&dir)
+        let left: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            vec![
-                "keep.log",
-                "sapi_4.wav",
-                "sapi_5.wav",
-                "sapi_6.wav",
-                "sapi_7.wav",
-                "sapi_8.wav"
-            ]
-        );
+        let wavs: Vec<&String> = left.iter().filter(|n| n.ends_with(".wav")).collect();
+        assert_eq!(wavs.len(), 5);
+        assert!(left.contains(&"keep.log".to_string()));
+        assert!(!left.contains(&"sapi_1.wav".to_string()));
+        for i in 1..=3u32 {
+            let stamp = format!("20260101000000{i:03}");
+            assert!(!left.contains(&format!("991503722624-{stamp}-{i:04}.wav")));
+        }
+        for i in 4..=8u32 {
+            let stamp = format!("20260101000000{i:03}");
+            assert!(left.contains(&format!("991503722624-{stamp}-{i:04}.wav")));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
