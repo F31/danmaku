@@ -123,12 +123,17 @@ function Save-Cfg($cfg) {
 function Set-Room([string]$platform, [string]$id) {
   $cfg = Get-Cfg
   if (-not $cfg) { return $false }
-  $sec = if ($platform -eq 'bilibili') { 'bilibili' } else { 'douyin' }
+  $sec = switch ($platform) {
+    'bilibili' { 'bilibili' }
+    'kuaishou' { 'kuaishou' }
+    default    { 'douyin' }
+  }
+  $field = if ($platform -eq 'kuaishou') { 'user_id' } else { 'room_id' }
   if (-not ($cfg.PSObject.Properties.Name -contains $sec)) {
     $cfg | Add-Member -NotePropertyName $sec -NotePropertyValue (New-Object psobject)
   }
-  if ($cfg.$sec.PSObject.Properties.Name -contains 'room_id') { $cfg.$sec.room_id = $id }
-  else { $cfg.$sec | Add-Member -NotePropertyName room_id -NotePropertyValue $id }
+  if ($cfg.$sec.PSObject.Properties.Name -contains $field) { $cfg.$sec.$field = $id }
+  else { $cfg.$sec | Add-Member -NotePropertyName $field -NotePropertyValue $id }
   return (Save-Cfg $cfg)
 }
 
@@ -322,17 +327,33 @@ function Invoke-Action([string]$tag) {
       if ($v -le 0) { return "礼物VIP门槛：任何礼物都算（含免费小心心）$hint" }
       return "礼物VIP门槛：≥ $v 钻（约 $([Math]::Round($v/10.0,1)) 元）才登记为VIP$hint"
     }
-  } elseif ($tag -eq 'room:douyin' -or $tag -eq 'room:bili') {
-    $plat = if ($tag -eq 'room:bili') { 'bilibili' } else { 'douyin' }
-    $name = if ($plat -eq 'bilibili') { 'B站' } else { '抖音' }
+  } elseif ($tag -eq 'room:douyin' -or $tag -eq 'room:bili' -or $tag -eq 'room:kuaishou') {
+    $plat = switch ($tag) {
+      'room:bili' { 'bilibili' }
+      'room:kuaishou' { 'kuaishou' }
+      default { 'douyin' }
+    }
+    $name = switch ($plat) {
+      'bilibili' { 'B站' }
+      'kuaishou' { '快手' }
+      default { '抖音' }
+    }
     $cur = ''
     $cfg = Get-Cfg
-    if ($cfg -and $cfg.$plat) { $cur = [string]$cfg.$plat.room_id }
-    $id = [Microsoft.VisualBasic.Interaction]::InputBox("输入 $name 直播间号（数字）", "切换直播间", $cur)
+    if ($cfg -and $cfg.$plat) {
+      if ($plat -eq 'kuaishou') { $cur = [string]$cfg.$plat.user_id }
+      else { $cur = [string]$cfg.$plat.room_id }
+    }
+    $id = [Microsoft.VisualBasic.Interaction]::InputBox("输入 $name 直播间号（快手为 u/ 后面的 id）", "切换直播间", $cur)
     if (-not $id) { return "" }
     $id = $id.Trim()
-    if ($id -notmatch '^\d+$') { return "直播间号格式不对（应为数字）" }
-    if (Set-Room $plat $id) { return "$name 直播间 → $id（约 1-3 秒热重连）" }
+    if ($plat -eq 'kuaishou') {
+      if ($id -notmatch '^[A-Za-z0-9_.-]+$') { return "快手直播间 id 格式不对（字母/数字/._-）" }
+      if (Set-Room $plat $id) { return "快手直播间 → $id（已写入，重启朗读器后生效）" }
+    } else {
+      if ($id -notmatch '^\d+$') { return "直播间号格式不对（应为数字）" }
+      if (Set-Room $plat $id) { return "$name 直播间 → $id（约 1-3 秒热重连）" }
+    }
   } elseif ($tag -eq 'window:show') {
     $win = Join-Path $PSScriptRoot 'danmaku-window.ps1'
     if (Test-Path $win) {
@@ -447,9 +468,10 @@ function New-TrayMenu {
 
   Add-TrayItem $menu "显示弹幕窗口" "window:show" | Out-Null
 
-  $roomMenu = Add-TrayItem $menu "切换直播间（热更新）"
+  $roomMenu = Add-TrayItem $menu "切换直播间"
   Add-TrayItem $roomMenu "抖音直播间…" "room:douyin" 'sub' | Out-Null
   Add-TrayItem $roomMenu "B站直播间…" "room:bili" 'sub' | Out-Null
+  Add-TrayItem $roomMenu "快手直播间…" "room:kuaishou" 'sub' | Out-Null
 
   $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
   Add-TrayItem $menu "重启朗读器（改完配置点这里）" "restart:reader" | Out-Null
