@@ -50,24 +50,28 @@ struct Args {
 const MANAGED_GRACE_SECS: f64 = 30.0;
 const HEARTBEAT_STALE_SECS: f64 = 15.0;
 
-/// Room display name from the local collector: `data.anchor.nickname`, else `data.title`.
-fn fetch_douyin_room_name(ws_base: &str, room: &str) -> Option<String> {
+/// Room display name and live state from the local collector:
+/// `data.anchor.nickname` (else `data.title`) and `data.is_live`.
+fn fetch_douyin_room_info(ws_base: &str, room: &str) -> Option<(String, bool)> {
     let base = danmaku_douyin::http_base(ws_base);
     let url = format!("{}/api/v1/rooms/{}", base.trim_end_matches('/'), room);
     let v = danmaku_douyin::client::http_get_json(&url, Duration::from_secs(3)).ok()?;
     let d = v.get("data")?;
-    if let Some(n) = d
+    let live = d.get("is_live").and_then(|x| x.as_bool()).unwrap_or(false);
+    let name = d
         .get("anchor")
         .and_then(|a| a.get("nickname"))
         .and_then(|x| x.as_str())
         .filter(|s| !s.is_empty())
-    {
-        return Some(n.to_string());
-    }
-    d.get("title")
-        .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
+        .or_else(|| {
+            d.get("title")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+    Some((name, live))
 }
 
 fn heartbeat_age_secs(path: &Path) -> f64 {
@@ -172,6 +176,9 @@ struct Shared {
     douyin_live_name: Arc<RwLock<String>>,
     last_room_name: Mutex<String>,
     last_name_fetch: Mutex<f64>,
+    douyin_live: Mutex<Option<bool>>,
+    live_poll: Mutex<Option<bool>>,
+    live_streak: Mutex<u32>,
     bilibili_room: Arc<RwLock<String>>,
     bilibili_reconnect: Arc<AtomicBool>,
     client: Client,
@@ -213,6 +220,9 @@ impl Shared {
             douyin_live_name,
             last_room_name: Mutex::new(String::new()),
             last_name_fetch: Mutex::new(0.0),
+            douyin_live: Mutex::new(None),
+            live_poll: Mutex::new(None),
+            live_streak: Mutex::new(0),
             bilibili_room,
             bilibili_reconnect,
             client,
@@ -385,7 +395,7 @@ impl Shared {
         if self.worker.is_some() {
             let due = {
                 let mut t = self.last_name_fetch.lock().unwrap();
-                if now - *t >= 10.0 {
+                if now - *t >= 5.0 {
                     *t = now;
                     true
                 } else {
@@ -400,9 +410,54 @@ impl Shared {
                     .map(|g| g.clone())
                     .unwrap_or_default();
                 if !room.trim().is_empty() {
-                    if let Some(name) = fetch_douyin_room_name(&ws_base, room.trim()) {
+                    if let Some((name, live)) = fetch_douyin_room_info(&ws_base, room.trim()) {
                         if let Ok(mut n) = self.douyin_live_name.write() {
-                            *n = name;
+                            *n = name.clone();
+                        }
+                        // Debounce: require two consecutive identical reads before
+                        // announcing, so a transient probe result doesn't flip state.
+                        let (streak, announced_before) = {
+                            let mut poll = self.live_poll.lock().unwrap();
+                            let mut streak = self.live_streak.lock().unwrap();
+                            if *poll == Some(live) {
+                                *streak += 1;
+                            } else {
+                                *poll = Some(live);
+                                *streak = 1;
+                            }
+                            (*streak, *self.douyin_live.lock().unwrap())
+                        };
+                        let announce = streak >= 2
+                            && announced_before != Some(live)
+                            && (live || announced_before.is_some());
+                        if announce {
+                            *self.douyin_live.lock().unwrap() = Some(live);
+                            let label = if live {
+                                "直播间已开播"
+                            } else {
+                                "直播间已下播"
+                            };
+                            let body = if name.is_empty() {
+                                label.to_string()
+                            } else {
+                                format!("{label} · {name}")
+                            };
+                            danmaku_core::log::platform_log(
+                                "抖音", &body, live, !live, false, false,
+                            );
+                            if let Some(hub) = &self.events {
+                                let line = json!({
+                                    "ts": now,
+                                    "platform": "抖音",
+                                    "kind": "LiveStatus",
+                                    "body": body,
+                                    "uid": Value::Null,
+                                    "live": live,
+                                    "event": Value::Null,
+                                })
+                                .to_string();
+                                hub.publish(&line);
+                            }
                         }
                     }
                 }
@@ -463,6 +518,9 @@ impl Shared {
             }
             *self.last_room_name.lock().unwrap() = String::new();
             *self.last_name_fetch.lock().unwrap() = 0.0;
+            *self.douyin_live.lock().unwrap() = None;
+            *self.live_poll.lock().unwrap() = None;
+            *self.live_streak.lock().unwrap() = 0;
             self.policy.lock().unwrap().clear_douyin();
             self.dh.lock().unwrap().clear_platform("抖音");
             plain(

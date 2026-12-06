@@ -20,7 +20,7 @@ $script:stream = $null
 $script:pending = ''
 $script:lastTry = [DateTime]::MinValue
 $MaxEvents = 4000
-$Kinds = @('Chat','Gift','EnterRoom','Follow','Like','Subscribe','SuperChat','EndLive')
+$Kinds = @('Chat','Gift','EnterRoom','Follow','Like','Subscribe','SuperChat','EndLive','LiveStatus')
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "弹幕窗口"
@@ -123,6 +123,7 @@ $KindColor = @{
   Subscribe = [System.Drawing.Color]::DarkViolet
   SuperChat = [System.Drawing.Color]::OrangeRed
   EndLive = [System.Drawing.Color]::DimGray
+  LiveStatus = [System.Drawing.Color]::Teal
 }
 
 function Pass-Filter([string]$kind, [string]$platform, [string]$content, [string]$uid) {
