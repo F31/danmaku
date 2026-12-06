@@ -19,7 +19,7 @@ $script:client = $null
 $script:stream = $null
 $script:pending = ''
 $script:lastTry = [DateTime]::MinValue
-$MaxEvents = 4000
+$MaxEvents = 200
 $Kinds = @('Chat','Gift','EnterRoom','Follow','Like','Subscribe','SuperChat','EndLive','LiveStatus')
 
 $form = New-Object System.Windows.Forms.Form
@@ -144,9 +144,11 @@ function Add-Row($ev) {
   $it.SubItems.Add($ev.uid) | Out-Null
   $it.SubItems.Add($ev.content) | Out-Null
   if ($KindColor.ContainsKey($ev.kind)) { $it.ForeColor = $KindColor[$ev.kind] }
-  $list.Items.Add($it) | Out-Null
+  # Newest first; keep at most $MaxEvents rows on screen.
+  $list.Items.Insert(0, $it) | Out-Null
+  while ($list.Items.Count -gt $MaxEvents) { $list.Items.RemoveAt($list.Items.Count - 1) }
   if ($auto.Checked -and $list.Items.Count -gt 0) {
-    $list.EnsureVisible($list.Items.Count - 1)
+    $list.EnsureVisible(0)
   }
 }
 
@@ -154,8 +156,9 @@ function Refresh-View {
   $list.BeginUpdate()
   $list.Items.Clear()
   $n = $script:events.Count
-  $start = [Math]::Max(0, $n - 3000)
-  for ($i = $start; $i -lt $n; $i++) {
+  $start = [Math]::Max(0, $n - $MaxEvents)
+  # Walk newest -> oldest and append, so the newest row ends up at the top.
+  for ($i = $n - 1; $i -ge $start; $i--) {
     $ev = $script:events[$i]
     if (-not (Pass-Filter $ev.kind $ev.platform $ev.content $ev.uid)) { continue }
     $it = New-Object System.Windows.Forms.ListViewItem($ev.time)
@@ -167,7 +170,7 @@ function Refresh-View {
     $list.Items.Add($it) | Out-Null
   }
   $list.EndUpdate()
-  if ($auto.Checked -and $list.Items.Count -gt 0) { $list.EnsureVisible($list.Items.Count - 1) }
+  if ($auto.Checked -and $list.Items.Count -gt 0) { $list.EnsureVisible(0) }
 }
 
 function Disconnect-Feed {
