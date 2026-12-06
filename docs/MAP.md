@@ -159,4 +159,7 @@ wait for go-ahead.
     Bilibili and Kuaishou.
   - New `core::runtime::wait_or_stop` used by all 5 connectors (one implementation).
   - `cargo test` = 82; fmt/clippy clean; local 0.2.1 rebuilt and smoke-tested.
+- 2026-12-06: P1-5 split `crates/kuaishou/src` into `codec.rs` (protobuf/en/dec),
+  `catalog.rs` (giftId→name/value), `page.rs` (stream-id/GraphQL/page_id); `lib.rs`
+  re-exports the same public API. `cargo test` = 82; fmt/clippy clean.
 
