@@ -50,6 +50,26 @@ struct Args {
 const MANAGED_GRACE_SECS: f64 = 30.0;
 const HEARTBEAT_STALE_SECS: f64 = 15.0;
 
+/// Room display name from the local collector: `data.anchor.nickname`, else `data.title`.
+fn fetch_douyin_room_name(ws_base: &str, room: &str) -> Option<String> {
+    let base = danmaku_douyin::http_base(ws_base);
+    let url = format!("{}/api/v1/rooms/{}", base.trim_end_matches('/'), room);
+    let v = danmaku_douyin::client::http_get_json(&url, Duration::from_secs(3)).ok()?;
+    let d = v.get("data")?;
+    if let Some(n) = d
+        .get("anchor")
+        .and_then(|a| a.get("nickname"))
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(n.to_string());
+    }
+    d.get("title")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
 fn heartbeat_age_secs(path: &Path) -> f64 {
     match std::fs::metadata(path).and_then(|m| m.modified()) {
         Ok(t) => SystemTime::now()
@@ -149,6 +169,9 @@ struct Shared {
     stop: Arc<AtomicBool>,
     douyin_room: Arc<RwLock<String>>,
     douyin_reconnect: Arc<AtomicBool>,
+    douyin_live_name: Arc<RwLock<String>>,
+    last_room_name: Mutex<String>,
+    last_name_fetch: Mutex<f64>,
     bilibili_room: Arc<RwLock<String>>,
     bilibili_reconnect: Arc<AtomicBool>,
     client: Client,
@@ -168,6 +191,7 @@ impl Shared {
         douyin_reconnect: Arc<AtomicBool>,
         bilibili_room: Arc<RwLock<String>>,
         bilibili_reconnect: Arc<AtomicBool>,
+        douyin_live_name: Arc<RwLock<String>>,
         events: Option<Arc<EventHub>>,
     ) -> Self {
         let policy = Policy::new(cfg.read.clone(), cfg.debug);
@@ -186,6 +210,9 @@ impl Shared {
             stop,
             douyin_room,
             douyin_reconnect,
+            douyin_live_name,
+            last_room_name: Mutex::new(String::new()),
+            last_name_fetch: Mutex::new(0.0),
             bilibili_room,
             bilibili_reconnect,
             client,
@@ -355,6 +382,44 @@ impl Shared {
             let dh_url = self.cfg.lock().unwrap().tts.dh_url.clone();
             self.dh_say(&a.text, &a.priority, &a.extra, &dh_url);
         }
+        if self.worker.is_some() {
+            let due = {
+                let mut t = self.last_name_fetch.lock().unwrap();
+                if now - *t >= 10.0 {
+                    *t = now;
+                    true
+                } else {
+                    false
+                }
+            };
+            if due {
+                let ws_base = self.cfg.lock().unwrap().douyin.ws_base.clone();
+                let room = self
+                    .douyin_room
+                    .read()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                if !room.trim().is_empty() {
+                    if let Some(name) = fetch_douyin_room_name(&ws_base, room.trim()) {
+                        if let Ok(mut n) = self.douyin_live_name.write() {
+                            *n = name;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(w) = &self.worker {
+            let name = self
+                .douyin_live_name
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let mut last = self.last_room_name.lock().unwrap();
+            if *last != name {
+                *last = name.clone();
+                w.set_room_name(name);
+            }
+        }
     }
 
     /// Mutate config, persist it, and hot-apply (used by the console commands).
@@ -391,7 +456,13 @@ impl Shared {
             self.douyin_reconnect.store(true, Ordering::SeqCst);
             if let Some(w) = &self.worker {
                 w.set_room_id(cfg.douyin.room_id.clone());
+                w.set_room_name("");
             }
+            if let Ok(mut n) = self.douyin_live_name.write() {
+                n.clear();
+            }
+            *self.last_room_name.lock().unwrap() = String::new();
+            *self.last_name_fetch.lock().unwrap() = 0.0;
             self.policy.lock().unwrap().clear_douyin();
             self.dh.lock().unwrap().clear_platform("抖音");
             plain(
@@ -761,6 +832,7 @@ fn main() {
     };
     let douyin_room = Arc::new(RwLock::new(cfg.douyin.room_id.clone()));
     let douyin_reconnect = Arc::new(AtomicBool::new(false));
+    let douyin_live_name = Arc::new(RwLock::new(String::new()));
     let bilibili_room = Arc::new(RwLock::new(cfg.bilibili.room_id.clone()));
     let bilibili_reconnect = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Shared::new(
@@ -772,6 +844,7 @@ fn main() {
         douyin_reconnect.clone(),
         bilibili_room.clone(),
         bilibili_reconnect.clone(),
+        douyin_live_name.clone(),
         events.clone(),
     ));
 
@@ -784,6 +857,7 @@ fn main() {
             base.clone(),
             stop.clone(),
             douyin_reconnect.clone(),
+            douyin_live_name.clone(),
         );
         let s = shared.clone();
         handles.push(std::thread::spawn(move || {
@@ -996,6 +1070,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(RwLock::new(String::new())),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(RwLock::new(String::new())),
             None,
         ))
     }

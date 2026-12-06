@@ -238,6 +238,7 @@ enum SessionEnd {
 
 pub struct DouyinClient {
     room: Arc<RwLock<String>>,
+    live_name: Arc<RwLock<String>>,
     pub cfg: DouyinCfg,
     pub root: PathBuf,
     pub stall_sec: i64,
@@ -254,10 +255,12 @@ impl DouyinClient {
         root: PathBuf,
         stop: Arc<AtomicBool>,
         reconnect: Arc<AtomicBool>,
+        live_name: Arc<RwLock<String>>,
     ) -> Self {
         let stall_sec = cfg.stall_restart_sec;
         Self {
             room,
+            live_name,
             cfg,
             root,
             stall_sec,
@@ -469,6 +472,11 @@ impl DouyinClient {
     }
 
     fn system(&self, code: &str, message: &str, live_name: &str) {
+        if !live_name.is_empty() {
+            if let Ok(mut n) = self.live_name.write() {
+                *n = live_name.to_string();
+            }
+        }
         match code {
             "ROOM_ONLINE" => platform_log(
                 "抖音",

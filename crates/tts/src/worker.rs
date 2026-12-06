@@ -28,8 +28,9 @@ struct EngineCfg {
     sapi_voice: String,
     sapi_ps1: PathBuf,
     log_dir: PathBuf,
-    /// Current Douyin room id, used in synthesized WAV file names.
+    /// Current Douyin room id and name, used in synthesized WAV file names.
     room: Arc<RwLock<String>>,
+    room_name: Arc<RwLock<String>>,
     min_interval: f64,
     low_interval: f64,
     timeout: u64,
@@ -56,6 +57,7 @@ pub struct Worker {
 impl Worker {
     pub fn new(cfg: &TtsCfg, sapi_ps1: PathBuf, log_dir: PathBuf) -> Self {
         let room = Arc::new(RwLock::new(String::new()));
+        let room_name = Arc::new(RwLock::new(String::new()));
         Self {
             high: Arc::new(BoundedQueue::new(cfg.max_queue.max(1) as usize)),
             low: Arc::new(BoundedQueue::new(4)),
@@ -74,6 +76,7 @@ impl Worker {
                 sapi_ps1,
                 log_dir,
                 room,
+                room_name,
                 min_interval: (cfg.min_interval_ms.max(0) as f64) / 1000.0,
                 low_interval: (cfg.low_priority_min_interval_ms.max(0) as f64) / 1000.0,
                 timeout: cfg.timeout_sec.max(1) as u64,
@@ -85,6 +88,13 @@ impl Worker {
     pub fn set_room_id(&self, room: impl Into<String>) {
         if let Ok(mut r) = self.cfg.room.write() {
             *r = room.into();
+        }
+    }
+
+    /// Update the room name used in synthesized WAV file names.
+    pub fn set_room_name(&self, name: impl Into<String>) {
+        if let Ok(mut r) = self.cfg.room_name.write() {
+            *r = name.into();
         }
     }
 
@@ -266,29 +276,42 @@ fn run_powershell(
     ))
 }
 
+/// Safe filename part: strip path/control chars, spaces and the `-` separator;
+/// keep Chinese/other letters.
+fn filename_component(s: &str) -> String {
+    s.trim()
+        .chars()
+        .map(|c| {
+            if c == '-'
+                || c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 fn sapi_synth(cfg: &EngineCfg, text: &str) -> Option<Vec<u8>> {
     let _ = std::fs::create_dir_all(&cfg.log_dir);
-    let room = cfg
-        .room
-        .read()
-        .map(|g| g.trim().to_string())
-        .unwrap_or_default();
-    let room: String = if room.is_empty() {
+    let room = filename_component(&cfg.room.read().map(|g| g.clone()).unwrap_or_default());
+    let room = if room.is_empty() {
         "unknown".to_string()
     } else {
-        room.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
+        room
+    };
+    let name = filename_component(&cfg.room_name.read().map(|g| g.clone()).unwrap_or_default());
+    let prefix = if name.is_empty() {
+        room
+    } else {
+        format!("{name}-{room}")
     };
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string();
     let seq = VOICE_SEQ.fetch_add(1, Ordering::Relaxed) % 10_000;
-    let out = cfg.log_dir.join(format!("{room}-{stamp}-{seq:04}.wav"));
+    let out = cfg.log_dir.join(format!("{prefix}-{stamp}-{seq:04}.wav"));
     let mut args = vec![
         "-NoProfile".to_string(),
         "-ExecutionPolicy".to_string(),
@@ -336,9 +359,9 @@ fn prune_voice_files(dir: &Path, keep: usize) {
             Some(s) => s,
             None => continue,
         };
-        let mut parts = stem.splitn(3, '-');
+        let mut parts = stem.rsplitn(3, '-');
         let (stamp, seq) = match (parts.next(), parts.next(), parts.next()) {
-            (Some(_room), Some(s), Some(q)) if !_room.is_empty() => (s, q),
+            (Some(q), Some(s), Some(_p)) if !_p.is_empty() => (s, q),
             _ => continue,
         };
         if stamp.len() == 17
@@ -540,6 +563,13 @@ mod tests {
             let stamp = format!("20260101000000{i:03}");
             std::fs::write(dir.join(format!("991503722624-{stamp}-{i:04}.wav")), b"x").unwrap();
         }
+        // newest entry carries a room-name prefix
+        let stamp9 = format!("20260101000000{:03}", 9);
+        std::fs::write(
+            dir.join(format!("直播间A-991503722624-{stamp9}-0009.wav")),
+            b"x",
+        )
+        .unwrap();
         std::fs::write(dir.join("sapi_1.wav"), b"x").unwrap(); // legacy
         std::fs::write(dir.join("keep.log"), b"x").unwrap();
 
@@ -554,14 +584,15 @@ mod tests {
         assert_eq!(wavs.len(), 5);
         assert!(left.contains(&"keep.log".to_string()));
         assert!(!left.contains(&"sapi_1.wav".to_string()));
-        for i in 1..=3u32 {
+        for i in 1..=4u32 {
             let stamp = format!("20260101000000{i:03}");
             assert!(!left.contains(&format!("991503722624-{stamp}-{i:04}.wav")));
         }
-        for i in 4..=8u32 {
+        for i in 5..=8u32 {
             let stamp = format!("20260101000000{i:03}");
             assert!(left.contains(&format!("991503722624-{stamp}-{i:04}.wav")));
         }
+        assert!(left.contains(&format!("直播间A-991503722624-{stamp9}-0009.wav")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
