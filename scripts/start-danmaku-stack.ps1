@@ -206,7 +206,7 @@ if ($BridgeCfg.engine) {
   try { $er = Invoke-WebRequest $BridgeCfg.engine -UseBasicParsing -TimeoutSec 6; $engineNow = ($er.StatusCode -eq 200) } catch { $engineNow = $false }
 }
 
-Line $bridgeOk '语音桥             ' $Bridge
+if ($bridgeOk) { Line $true '语音桥             ' $Bridge } else { LineWarn '语音桥             ' ($Bridge + ' （未就绪，本地朗读回退 SAPI）') }
 if ($BridgeCfg.engine) { Line $engineNow '语音引擎           ' $BridgeCfg.engine }
 Line ($nReader -gt 0) '朗读器 danmaku.exe ' $(if ($nReader -gt 0) { '(PID ' + (PidsOf 'reader') + ')' } else { '(没起来！看它窗口里的报错)' })
 Line ($nDouyin -gt 0) '抖音采集 douyinLive' $(if ($nDouyin -gt 0) { '(PID ' + (PidsOf 'douyin') + ')' } else { '(没起来！)' })
@@ -229,7 +229,7 @@ try {
 } catch { Say '      读 config.json 失败，跳过' Yellow }
 
 Say ''
-if ($bridgeOk -and $engineNow -and $nReader -gt 0 -and $nDouyin -gt 0) {
+if ($nReader -gt 0 -and $nDouyin -gt 0) {
   Say '  全链路已就绪 ✅  托盘右键「显示弹幕窗口」可查看弹幕' Green
   if (-not $flowOk) { Say '  （房间未开播时收不到弹幕是正常的，开播会自动连上）' DarkGray }
 } else {

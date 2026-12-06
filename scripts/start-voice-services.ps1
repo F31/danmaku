@@ -38,10 +38,12 @@ function Test-Port([string]$h, [int]$p, [int]$ms = 1500) {
 }
 
 function Get-OmniBase {
-  try {
-    $b = (Get-Content $OmniCfg -Raw -Encoding UTF8 | ConvertFrom-Json).omnivoice.base
-    if ($b) { return [string]$b }
-  } catch {}
+  if (Test-Path $OmniCfg) {
+    try {
+      $b = (Get-Content $OmniCfg -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).omnivoice.base
+      if ($b) { return [string]$b }
+    } catch {}
+  }
   return 'http://127.0.0.1:9877'
 }
 
@@ -67,14 +69,18 @@ Say ("  现状: 语音桥 8765 = " + $(if ($bridgeUp) { '在线' } else { '未�
      "  /  OmniVoice = " + $(if ($omniUp) { "在线 ($omniBase)" } else { "未起 ($omniBase)" }))
 
 # ── 2) 缺哪个就交给既有的全栈脚本（它会注入 DEEPSEEK_API_KEY、拉起 WSL、必要时重启带 key 的桥）──
+$attemptedStart = $false
 if ($bridgeUp -and $omniUp) {
   Say '  两个服务都已经在跑，无需重复启动。' Green
+} elseif (-not (Test-Path $OmniCfg)) {
+  Say '  未检测到语音栈配置（D:\speech-to-speech\bridge-config.json），跳过；本地朗读将回退 SAPI' Yellow
 } else {
   if (Test-Path $StackPs1) {
     Say ''
     Say '  交给 start-full-stack.ps1（-NoDsh -NoBrowser -SkipDockerCheck）…' Cyan
     Say '  （首次/冷启动会加载模型 + CUDA graph，通常 30 秒内，最长 150 秒）' DarkGray
     Say ''
+    $attemptedStart = $true
     & powershell -NoProfile -ExecutionPolicy Bypass -File $StackPs1 -NoDsh -NoBrowser -SkipDockerCheck
   } else {
     Say "  ❌ 找不到 $StackPs1 —— 无法自动拉起，请手动启动语音栈" Red
@@ -88,6 +94,7 @@ $h = $null
 for ($i = 1; $i -le 20; $i++) {
   $h = Get-BridgeHealth
   if ($h) { break }
+  if (-not $attemptedStart) { break }
   Start-Sleep -Seconds 2
 }
 $omniBase = Get-OmniBase
