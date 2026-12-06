@@ -6,6 +6,7 @@ pub mod config;
 pub mod event;
 pub mod log;
 pub mod platform;
+pub mod runtime;
 pub mod text;
 
 pub use config::Config;

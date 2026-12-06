@@ -150,3 +150,13 @@ wait for go-ahead.
   `scripts/tray.ps1` now detect/launch `danmaku.exe` (parse-checked). Console commands
   help/vol/gap/latest/read/quit ported into `app`; stale `.tray-quit` cleared at startup.
   Only live platform/bridge verification remains (needs the user's environment).
+
+- 2026-12-06: structural refactor (no behavior change):
+  - `app/src/main.rs` 1306→12 lines; split into `boot.rs` (CLI/config/spawn/watchdogs),
+    `shared.rs` (runtime state + policy→DH/TTS + live status), `console.rs`,
+    `managed.rs`, `live_status.rs`.
+  - New `crates/proto` (`danmaku-proto`) shares the hand-rolled protobuf codec used by
+    Bilibili and Kuaishou.
+  - New `core::runtime::wait_or_stop` used by all 5 connectors (one implementation).
+  - `cargo test` = 82; fmt/clippy clean; local 0.2.1 rebuilt and smoke-tested.
+

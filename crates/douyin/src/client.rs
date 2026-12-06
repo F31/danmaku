@@ -280,14 +280,7 @@ impl DouyinClient {
     }
 
     fn wait_or_stop(&self, dur: Duration) -> bool {
-        let end = Instant::now() + dur;
-        while Instant::now() < end {
-            if self.stopped() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        self.stopped()
+        danmaku_core::runtime::wait_or_stop(&self.stop, dur)
     }
 
     fn ws_base(&self) -> String {

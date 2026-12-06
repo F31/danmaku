@@ -352,6 +352,7 @@ version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "danmaku-core",
+ "danmaku-proto",
  "danmaku-ws",
  "flate2",
  "hmac",
@@ -392,11 +393,16 @@ name = "danmaku-kuaishou"
 version = "0.2.1"
 dependencies = [
  "danmaku-core",
+ "danmaku-proto",
  "danmaku-ws",
  "rand",
  "reqwest",
  "serde_json",
 ]
+
+[[package]]
+name = "danmaku-proto"
+version = "0.2.1"
 
 [[package]]
 name = "danmaku-reader"

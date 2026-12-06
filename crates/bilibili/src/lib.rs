@@ -114,80 +114,9 @@ pub fn gen_web_ticket_sign(ts: i64) -> String {
     hex(&mac.finalize().into_bytes())
 }
 
-// ── protobuf wire format ──
+// ── protobuf wire format (shared) ──
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum PbVal {
-    Varint(u64),
-    Bytes(Vec<u8>),
-}
-
-fn read_varint(data: &[u8], i: &mut usize) -> Option<u64> {
-    let mut res = 0u64;
-    let mut shift = 0u32;
-    loop {
-        let b = *data.get(*i)?;
-        *i += 1;
-        res |= ((b & 0x7f) as u64) << shift;
-        if b & 0x80 == 0 {
-            return Some(res);
-        }
-        shift += 7;
-        if shift >= 64 {
-            return None;
-        }
-    }
-}
-
-pub fn pb_fields(data: &[u8]) -> Vec<(u64, u8, PbVal)> {
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < data.len() {
-        let tag = match read_varint(data, &mut i) {
-            Some(t) => t,
-            None => break,
-        };
-        let field = tag >> 3;
-        let wt = (tag & 7) as u8;
-        let val = match wt {
-            0 => match read_varint(data, &mut i) {
-                Some(v) => PbVal::Varint(v),
-                None => break,
-            },
-            2 => {
-                let ln = match read_varint(data, &mut i) {
-                    Some(l) => l as usize,
-                    None => break,
-                };
-                if i + ln > data.len() {
-                    break;
-                }
-                let b = data[i..i + ln].to_vec();
-                i += ln;
-                PbVal::Bytes(b)
-            }
-            5 => {
-                if i + 4 > data.len() {
-                    break;
-                }
-                let b = data[i..i + 4].to_vec();
-                i += 4;
-                PbVal::Bytes(b)
-            }
-            1 => {
-                if i + 8 > data.len() {
-                    break;
-                }
-                let b = data[i..i + 8].to_vec();
-                i += 8;
-                PbVal::Bytes(b)
-            }
-            _ => break,
-        };
-        out.push((field, wt, val));
-    }
-    out
-}
+use danmaku_proto::{pb_fields, PbVal};
 
 fn decode_b64(s: &str) -> Result<Vec<u8>, String> {
     let mut t = s.to_string();

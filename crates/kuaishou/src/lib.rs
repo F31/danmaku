@@ -15,123 +15,12 @@ use rand::Rng;
 use serde_json::Value;
 use std::collections::HashMap;
 
-// ── protobuf wire helpers ──
+// ── protobuf wire helpers (shared) ──
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum PbVal {
-    Varint(u64),
-    Bytes(Vec<u8>),
-}
-
-fn read_varint(data: &[u8], i: &mut usize) -> Option<u64> {
-    let mut res = 0u64;
-    let mut shift = 0u32;
-    loop {
-        let b = *data.get(*i)?;
-        *i += 1;
-        res |= ((b & 0x7f) as u64) << shift;
-        if b & 0x80 == 0 {
-            return Some(res);
-        }
-        shift += 7;
-        if shift >= 64 {
-            return None;
-        }
-    }
-}
-
-pub fn pb_fields(data: &[u8]) -> Vec<(u64, u8, PbVal)> {
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < data.len() {
-        let tag = match read_varint(data, &mut i) {
-            Some(t) => t,
-            None => break,
-        };
-        let field = tag >> 3;
-        let wt = (tag & 7) as u8;
-        let val = match wt {
-            0 => match read_varint(data, &mut i) {
-                Some(v) => PbVal::Varint(v),
-                None => break,
-            },
-            2 => {
-                let ln = match read_varint(data, &mut i) {
-                    Some(l) => l as usize,
-                    None => break,
-                };
-                if i + ln > data.len() {
-                    break;
-                }
-                let b = data[i..i + ln].to_vec();
-                i += ln;
-                PbVal::Bytes(b)
-            }
-            5 => {
-                if i + 4 > data.len() {
-                    break;
-                }
-                let b = data[i..i + 4].to_vec();
-                i += 4;
-                PbVal::Bytes(b)
-            }
-            1 => {
-                if i + 8 > data.len() {
-                    break;
-                }
-                let b = data[i..i + 8].to_vec();
-                i += 8;
-                PbVal::Bytes(b)
-            }
-            _ => break,
-        };
-        out.push((field, wt, val));
-    }
-    out
-}
-
-fn put_varint(out: &mut Vec<u8>, mut n: u64) {
-    loop {
-        let mut b = (n & 0x7f) as u8;
-        n >>= 7;
-        if n != 0 {
-            b |= 0x80;
-        }
-        out.push(b);
-        if n == 0 {
-            break;
-        }
-    }
-}
-
-fn field_varint(out: &mut Vec<u8>, field: u64, n: u64) {
-    put_varint(out, field << 3);
-    put_varint(out, n);
-}
-
-fn field_bytes(out: &mut Vec<u8>, field: u64, bytes: &[u8]) {
-    put_varint(out, (field << 3) | 2);
-    put_varint(out, bytes.len() as u64);
-    out.extend_from_slice(bytes);
-}
-
-fn field_string(out: &mut Vec<u8>, field: u64, s: &str) {
-    field_bytes(out, field, s.as_bytes());
-}
+use danmaku_proto::{field_bytes, field_string, field_varint, first_bytes, pb_fields, PbVal};
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
-}
-
-fn first_bytes(fields: Vec<(u64, u8, PbVal)>, want: u64) -> Option<Vec<u8>> {
-    fields.into_iter().find_map(|(f, _, v)| {
-        if f == want {
-            if let PbVal::Bytes(b) = v {
-                return Some(b);
-            }
-        }
-        None
-    })
 }
 
 // ── page / GraphQL ──

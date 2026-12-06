@@ -155,14 +155,7 @@ impl BilibiliClient {
     }
 
     fn wait_or_stop(&self, secs: f64) -> bool {
-        let end = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
-        while Instant::now() < end {
-            if self.stopped() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        self.stopped()
+        danmaku_core::runtime::wait_or_stop_secs(&self.stop, secs)
     }
 
     fn log(&self, msg: &str, green: bool, yellow: bool, gray: bool, err: bool) {

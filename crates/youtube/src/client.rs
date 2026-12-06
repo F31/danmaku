@@ -16,7 +16,7 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const COOKIE: &str = "CONSENT=YES+1; SOCS=CAI";
@@ -78,14 +78,7 @@ impl YouTubeClient {
     }
 
     fn wait_or_stop(&self, dur: Duration) -> bool {
-        let end = Instant::now() + dur;
-        while Instant::now() < end {
-            if self.stopped() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        self.stopped()
+        danmaku_core::runtime::wait_or_stop(&self.stop, dur)
     }
 
     fn retry_sec(&self) -> i64 {
