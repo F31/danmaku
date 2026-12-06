@@ -4,7 +4,7 @@
 
 use crate::{
     build_connect, build_heartbeat, extract_stream_id, page_id, parse_barrage, parse_ws_info,
-    response_type, TYPE_BARRAGE,
+    response_type, GiftCatalog, TYPE_BARRAGE,
 };
 use danmaku_core::config::KuaishouCfg;
 use danmaku_core::event::EventData;
@@ -115,6 +115,36 @@ impl KuaishouClient {
         Ok((stream_id, token, url))
     }
 
+    fn get_json(&self, url: &str, referer: &str) -> Option<serde_json::Value> {
+        let mut req = self
+            .client
+            .get(url)
+            .header("User-Agent", UA)
+            .header("Referer", referer);
+        if !self.cfg.cookie.trim().is_empty() {
+            req = req.header("Cookie", self.cfg.cookie.trim());
+        }
+        req.send().ok()?.json::<serde_json::Value>().ok()
+    }
+
+    /// Gift name catalog (public) + optional values from the gift panel API.
+    fn fetch_catalog(&self, stream_id: &str) -> GiftCatalog {
+        let referer = format!("{PAGE_URL}{}", self.user_id);
+        let mut cat = GiftCatalog::default();
+        if let Some(v) = self.get_json(
+            "https://live.kuaishou.com/live_api/emoji/allgifts",
+            &referer,
+        ) {
+            cat.merge_allgifts(&v);
+        }
+        let url =
+            format!("https://live.kuaishou.com/live_api/emoji/gift-list?liveStreamId={stream_id}");
+        if let Some(v) = self.get_json(&url, &referer) {
+            cat.merge_gift_list(&v);
+        }
+        cat
+    }
+
     pub fn run(self, mut sink: impl FnMut(EventData)) {
         let mut backoff = self.cfg.retry_sec.max(5);
         while !self.stopped() {
@@ -138,6 +168,16 @@ impl KuaishouClient {
 
     fn session(&self, sink: &mut impl FnMut(EventData)) -> Result<(), WsError> {
         let (stream_id, token, url) = self.fetch_ws_info().map_err(WsError::Closed)?;
+        let catalog = self.fetch_catalog(&stream_id);
+        if !catalog.is_empty() {
+            self.log(
+                &format!("礼物目录: {} 个名称", catalog.len()),
+                false,
+                false,
+                true,
+                false,
+            );
+        }
         self.log(
             &format!("房间 {} · 连接弹幕…", self.user_id),
             false,
@@ -169,7 +209,7 @@ impl KuaishouClient {
             match ws.recv_message(Some(Duration::from_secs(1))) {
                 Ok((_op, payload)) => match response_type(&payload) {
                     Some(TYPE_BARRAGE) => {
-                        for ev in parse_barrage(&payload) {
+                        for ev in parse_barrage(&payload, Some(&catalog)) {
                             sink(EventData {
                                 platform: Platform::Kuaishou,
                                 event: ev,

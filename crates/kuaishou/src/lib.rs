@@ -13,6 +13,7 @@ pub use client::KuaishouClient;
 use danmaku_core::event::Event;
 use rand::Rng;
 use serde_json::Value;
+use std::collections::HashMap;
 
 // ── protobuf wire helpers ──
 
@@ -214,8 +215,97 @@ pub fn response_type(data: &[u8]) -> Option<u64> {
 
 pub const TYPE_BARRAGE: u64 = 310;
 
+/// giftId → name (from `/live_api/emoji/allgifts`) and optional value
+/// (from `/live_api/emoji/gift-list`). Names are public; values may be absent
+/// without a logged-in panel.
+#[derive(Debug, Default, Clone)]
+pub struct GiftCatalog {
+    names: HashMap<u64, String>,
+    values: HashMap<u64, i64>,
+}
+
+impl GiftCatalog {
+    pub fn insert(&mut self, id: u64, name: Option<String>, value: Option<i64>) {
+        if id == 0 {
+            return;
+        }
+        if let Some(n) = name {
+            if !n.is_empty() {
+                self.names.insert(id, n);
+            }
+        }
+        if let Some(v) = value {
+            self.values.insert(id, v);
+        }
+    }
+    pub fn name(&self, id: u64) -> Option<&str> {
+        self.names.get(&id).map(|s| s.as_str())
+    }
+    pub fn value(&self, id: u64) -> Option<i64> {
+        self.values.get(&id).copied()
+    }
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// `{"data": {"<giftId>": {"giftName": "..."}}}` from `/live_api/emoji/allgifts`.
+    pub fn merge_allgifts(&mut self, v: &serde_json::Value) {
+        let Some(d) = v.get("data").and_then(|x| x.as_object()) else {
+            return;
+        };
+        for (k, g) in d {
+            let Ok(id) = k.parse::<u64>() else { continue };
+            let name = g
+                .get("giftName")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            self.insert(id, name, None);
+        }
+    }
+
+    /// `{"data": {"gifts": [{"id"/"giftId", "name"/"giftName", price...}]}}`
+    /// from `/live_api/emoji/gift-list?liveStreamId=...`.
+    pub fn merge_gift_list(&mut self, v: &serde_json::Value) {
+        let gifts = v
+            .get("data")
+            .and_then(|d| d.get("gifts"))
+            .and_then(|a| a.as_array());
+        let Some(gifts) = gifts else { return };
+        for g in gifts {
+            let id = g.get("id").or_else(|| g.get("giftId")).and_then(int_value);
+            let Some(id) = id else { continue };
+            if id < 0 {
+                continue;
+            }
+            let id = id as u64;
+            let name = g
+                .get("name")
+                .or_else(|| g.get("giftName"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            let value = [
+                "price", "diamond", "coin", "cost", "amount", "kb", "ksCoin", "value",
+            ]
+            .iter()
+            .find_map(|k| g.get(k).and_then(int_value));
+            self.insert(id, name, value);
+        }
+    }
+}
+
+fn int_value(v: &serde_json::Value) -> Option<i64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok().map(|f| f as i64),
+        _ => None,
+    }
+}
+
 /// Decode a `BARRAGE` (310) frame into comment/like events.
-pub fn parse_barrage(data: &[u8]) -> Vec<Event> {
+pub fn parse_barrage(data: &[u8], catalog: Option<&GiftCatalog>) -> Vec<Event> {
     let mut out = Vec::new();
     let content = match first_bytes(pb_fields(data), 3) {
         Some(c) => c,
@@ -238,7 +328,7 @@ pub fn parse_barrage(data: &[u8]) -> Vec<Event> {
                 }
             }
             9 => {
-                if let Some(ev) = parse_gift(&msg) {
+                if let Some(ev) = parse_gift(&msg, catalog) {
                     out.push(ev);
                 }
             }
@@ -295,7 +385,7 @@ fn parse_like_feed(msg: &[u8]) -> Option<Event> {
 }
 
 /// Feed field 9: gift. The protocol only exposes `giftId` (no name/value).
-fn parse_gift(msg: &[u8]) -> Option<Event> {
+fn parse_gift(msg: &[u8], catalog: Option<&GiftCatalog>) -> Option<Event> {
     let mut nick = String::new();
     let mut eid = String::new();
     let mut gift_id = 0u64;
@@ -320,17 +410,24 @@ fn parse_gift(msg: &[u8]) -> Option<Event> {
         return None;
     }
     let num = batch_size.max(combo_count).max(1) as i64;
-    let item = if gift_id == 0 {
-        "礼物".to_string()
-    } else {
-        format!("礼物#{gift_id}")
-    };
+    let gift_id_u = gift_id;
+    let item = catalog
+        .and_then(|c| c.name(gift_id_u))
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            if gift_id_u == 0 {
+                "礼物".to_string()
+            } else {
+                format!("礼物#{gift_id_u}")
+            }
+        });
+    let value = catalog.and_then(|c| c.value(gift_id_u));
     Some(Event::Gift {
         nick,
         uid: uid_of(eid),
         item,
         num,
-        diamond: None,
+        diamond: value,
         price_yuan: None,
         group_id: if merge_key.is_empty() {
             None
@@ -485,7 +582,7 @@ mod tests {
         let mut barrage = pb_int(1, TYPE_BARRAGE);
         barrage.extend(pb_len(3, &content));
 
-        let events = parse_barrage(&barrage);
+        let events = parse_barrage(&barrage, None);
         // system notice with enter keyword -> EnterRoom
         let mut user4 = pb_len(1, b"e4");
         user4.extend(pb_len(2, "丁".as_bytes()));
@@ -496,7 +593,7 @@ mod tests {
         let mut barrage2 = pb_int(1, TYPE_BARRAGE);
         barrage2.extend(pb_len(3, &content2));
         assert_eq!(
-            parse_barrage(&barrage2),
+            parse_barrage(&barrage2, None),
             vec![Event::EnterRoom {
                 nick: "丁".into(),
                 uid: Some("e4".into())
@@ -519,7 +616,7 @@ mod tests {
             ]
         );
         // Non-barraga frame shape yields nothing useful.
-        assert!(parse_barrage(&pb_int(1, 300)).is_empty());
+        assert!(parse_barrage(&pb_int(1, 300), None).is_empty());
     }
 
     #[test]
@@ -549,7 +646,10 @@ mod tests {
         let mut barrage = pb_int(1, TYPE_BARRAGE);
         barrage.extend(pb_len(3, &content));
 
-        let events = parse_barrage(&barrage);
+        let mut catalog = GiftCatalog::default();
+        catalog.merge_allgifts(&json!({"data":{"11":{"giftName":"火箭"}}}));
+        catalog.merge_gift_list(&json!({"data":{"gifts":[{"id":11,"price":520}]}}));
+        let events = parse_barrage(&barrage, Some(&catalog));
         assert_eq!(
             events,
             vec![
@@ -566,9 +666,9 @@ mod tests {
                 Event::Gift {
                     nick: "丙".into(),
                     uid: Some("e3".into()),
-                    item: "礼物#11".into(),
+                    item: "火箭".into(),
                     num: 5,
-                    diamond: None,
+                    diamond: Some(520),
                     price_yuan: None,
                     group_id: Some("mk1".into()),
                     repeat_end: None,

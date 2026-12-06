@@ -305,7 +305,7 @@ impl Policy {
         diamond: Option<i64>,
         price_yuan: Option<f64>,
     ) -> i64 {
-        if platform == Platform::Douyin {
+        if platform == Platform::Douyin || platform == Platform::Kuaishou {
             diamond.unwrap_or(0).max(0)
         } else {
             ((price_yuan.unwrap_or(0.0)) * 10.0).round().max(0.0) as i64
