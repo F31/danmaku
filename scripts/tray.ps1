@@ -31,6 +31,18 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
 
+# Make the popup menu the foreground window so clicking outside dismisses it
+# (ownerless ContextMenuStrip shown from a tray click otherwise stays open).
+if (-not ('TrayForeground' -as [type])) {
+  Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class TrayForeground {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+"@
+}
+
 $Root = Split-Path $PSScriptRoot -Parent
 if (-not $Config) { $Config = Join-Path $Root 'config.json' }
 $LogDir = Join-Path $Root 'logs'
@@ -179,6 +191,31 @@ function Set-Flag([string]$key, [bool]$val) {
 function Toggle-Flag([string]$key) {
   $cur = Get-Flag $key
   if (Set-Flag $key (-not $cur)) { return (-not $cur) }
+  return $cur
+}
+
+function Get-VoiceEnabled {
+  $cfg = Get-Cfg
+  if ($cfg -and $cfg.tts -and ($cfg.tts.PSObject.Properties.Name -contains 'voice_enabled')) {
+    return [bool]$cfg.tts.voice_enabled
+  }
+  return $true
+}
+
+function Set-VoiceEnabled([bool]$v) {
+  $cfg = Get-Cfg
+  if (-not $cfg) { return $false }
+  if (-not ($cfg.PSObject.Properties.Name -contains 'tts')) {
+    $cfg | Add-Member -NotePropertyName tts -NotePropertyValue (New-Object psobject)
+  }
+  if ($cfg.tts.PSObject.Properties.Name -contains 'voice_enabled') { $cfg.tts.voice_enabled = $v }
+  else { $cfg.tts | Add-Member -NotePropertyName voice_enabled -NotePropertyValue $v }
+  return (Save-Cfg $cfg)
+}
+
+function Toggle-Voice {
+  $cur = Get-VoiceEnabled
+  if (Set-VoiceEnabled (-not $cur)) { return (-not $cur) }
   return $cur
 }
 
@@ -354,6 +391,10 @@ function Invoke-Action([string]$tag) {
       if ($id -notmatch '^\d+$') { return "直播间号格式不对（应为数字）" }
       if (Set-Room $plat $id) { return "$name 直播间 → $id（约 1-3 秒热重连）" }
     }
+  } elseif ($tag -eq 'voice:toggle') {
+    $on = Toggle-Voice
+    if ($on) { return '语音朗读 已开启（热生效）' }
+    return '语音朗读 已关闭（热生效）'
   } elseif ($tag -eq 'window:show') {
     $win = Join-Path $PSScriptRoot 'danmaku-window.ps1'
     if (Test-Path $win) {
@@ -459,6 +500,10 @@ function New-TrayMenu {
   }
 
   $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+  $voiceItem = Add-TrayItem $menu "语音朗读（总开关）" "voice:toggle"
+  $voiceItem.Checked = Get-VoiceEnabled
+  $voiceItem.CheckOnClick = $false
+
   $readMenu = Add-TrayItem $menu "朗读哪些（点击切换）"
   foreach ($k in $FlagNames.Keys) {
     $it = Add-TrayItem $readMenu $FlagNames[$k] "flag:$k" 'sub'
@@ -507,6 +552,7 @@ function Update-TrayUi {
   $gap = Get-Gap
   foreach ($it in $script:trayMenu.Items) {
     if ($it.Tag -eq 'latest:toggle') { $it.Checked = Get-LatestOnly }
+    if ($it.Tag -eq 'voice:toggle') { $it.Checked = Get-VoiceEnabled }
     if ($it.Tag -like 'flag:*') { $it.Checked = (Get-Flag $it.Tag.Substring(5)) }
     if ($it.Tag -eq 'vipminmenu') {
       $cur = Get-VipMin
@@ -591,6 +637,7 @@ $ni.Visible = $true
 $ni.Text = "弹幕朗读器"
 
 $menu = New-TrayMenu
+$menu.AutoClose = $true
 $script:trayMenu = $menu
 $ni.ContextMenuStrip = $menu          # ← 关键: 挂上去, 否则点图标什么都不弹
 Update-TrayUi
@@ -600,6 +647,8 @@ $ni.add_MouseClick({
   param($sender, $e)
   if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left -and $script:trayMenu) {
     $script:trayMenu.Show([System.Windows.Forms.Cursor]::Position)
+    try { [TrayForeground]::SetForegroundWindow($script:trayMenu.Handle) | Out-Null } catch {}
+    try { $script:trayMenu.Focus() | Out-Null } catch {}
   }
 })
 

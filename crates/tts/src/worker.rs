@@ -98,6 +98,13 @@ impl Worker {
         }
     }
 
+    /// Drop queued lines (called when voice is switched off).
+    pub fn clear_queues(&self) {
+        let _ = self.high.drain_all();
+        let _ = self.low.drain_all();
+        let _ = self.vip.drain_all();
+    }
+
     pub fn set_volume(&self, v: f64) -> f64 {
         let v = v.clamp(0.0, 1.0);
         *self.volume.lock().unwrap() = v;

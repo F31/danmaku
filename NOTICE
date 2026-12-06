@@ -1,12 +1,16 @@
-弹幕采集器
-Copyright (C) 2026 F31
+弹幕采集器（danmaku）
+
+本项目是 cyber-xiaoya-danmaku 的 Rust 改写版。
+上游项目：https://github.com/cyber-xiaoya/cyber-xiaoya-danmaku
+上游版权：Copyright (C) 2026 天工开帧 / AI少女宇宙计划组
+本项目修改：Copyright (C) 2026 F31；自 2026-12 起以 Rust 重写并扩展。
 
 本仓库的**源代码**以 GNU Affero General Public License v3.0（见 LICENSE）授权。
+修改者保留上游版权与许可声明，并按 AGPL-3.0 提供对应源码（本仓库及对应 Release/tag）。
 
 以下内容不在 AGPL 授权范围内：
-  1. 项目名称、Logo 及相关标识
+  1. 项目名称、Logo 及相关标识（含上游与本项目）
   2. 作者私人的配置文件、Cookie、账号凭据
   3. 第三方采集工具（如 douyinLive.exe）—— 其版权归各自作者，本项目只提供对接接口
 
-关于名称与标识：不得以本项目名义发布、售卖或推广修改版本，也不得暗示存在官方关联。
-
+关于名称与标识：不得以本项目或上游项目名义发布、售卖或推广修改版本，也不得暗示存在官方关联。

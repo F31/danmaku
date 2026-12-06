@@ -161,6 +161,8 @@ pub struct TtsCfg {
     pub bridge_base: String,
     pub sapi_voice: String,
     pub volume: f64,
+    /// Master switch for local voice playback (DH output is unaffected).
+    pub voice_enabled: bool,
     pub min_interval_ms: i64,
     pub low_priority_min_interval_ms: i64,
     pub gap_seconds: f64,
@@ -185,6 +187,7 @@ impl Default for TtsCfg {
             bridge_base: "http://127.0.0.1:8765".into(),
             sapi_voice: String::new(),
             volume: 1.0,
+            voice_enabled: true,
             min_interval_ms: 600,
             low_priority_min_interval_ms: 10000,
             gap_seconds: 5.0,
@@ -366,6 +369,7 @@ mod tests {
         assert_eq!(c.kuaishou.retry_sec, 15);
         assert_eq!(c.ui.event_port, 8796);
         assert!(c.ui.event_enabled);
+        assert!(c.tts.voice_enabled);
         assert_eq!(c.tts.bridge_tts_path, "/api/tts");
         assert_eq!(c.tts.bridge_health_path, "/api/health");
     }

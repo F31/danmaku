@@ -164,13 +164,14 @@ impl Shared {
         if self.print_only {
             return;
         }
-        let (output, dh_url, dh_protocol, interval) = {
+        let (output, dh_url, dh_protocol, interval, voice_enabled) = {
             let c = self.cfg.lock().unwrap();
             (
                 c.tts.output.to_lowercase(),
                 c.tts.dh_url.clone(),
                 c.tts.dh_protocol.clone(),
                 c.tts.dh_min_interval_ms as f64 / 1000.0,
+                c.tts.voice_enabled,
             )
         };
         for mut a in actions {
@@ -208,7 +209,7 @@ impl Shared {
                         .enqueue(plat, &a.text, &a.tag, a.extra);
                 }
             }
-            if (output == "bridge" || output == "both") && self.worker.is_some() {
+            if voice_enabled && (output == "bridge" || output == "both") && self.worker.is_some() {
                 if let Some(w) = &self.worker {
                     w.submit(&a.text, &a.tag, &a.priority);
                 }
@@ -422,6 +423,15 @@ impl Shared {
                 crate::platforms::structural_changed(&old, &cfg),
             )
         };
+        let voice_off = {
+            let old = self.cfg.lock().unwrap();
+            old.tts.voice_enabled && !cfg.tts.voice_enabled
+        };
+        if voice_off {
+            if let Some(w) = &self.worker {
+                w.clear_queues();
+            }
+        }
         if dy_room_changed {
             if let Ok(mut r) = self.douyin_room.write() {
                 *r = cfg.douyin.room_id.clone();

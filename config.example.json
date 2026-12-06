@@ -29,7 +29,8 @@
     "dh_min_interval_ms": 0,
     "bridge_tts_path": "/api/tts",
     "bridge_health_path": "/api/health",
-    "engine_health": ""
+    "engine_health": "",
+    "voice_enabled": true
   },
   "read": {
     "comments": true,

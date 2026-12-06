@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/F31/danmaku/actions/workflows/ci.yml/badge.svg)](https://github.com/F31/danmaku/actions/workflows/ci.yml)
 
-把抖音 / B站 / YouTube / 视频号四个平台的弹幕与礼物采集、清洗、归一化后，
+> 本项目为某开源弹幕项目的 Rust 改写，遵循 AGPL-3.0；原项目署名与许可见 [NOTICE](NOTICE)。
+
+把抖音 / B站 / YouTube / 视频号 / 快手 五个平台的弹幕与礼物采集、清洗、归一化后，
 统一转发给数字人桥（默认 `http://127.0.0.1:8795/api/danmaku`），或走本地 TTS 朗读。
 
 > 本项目是 **Rust 重写版**弹幕采集器，沿用上游 AGPL-3.0 项目的设计与协议。
@@ -26,10 +28,11 @@
 ```
 Cargo.toml            workspace（members = crates/*）
 crates/
-  core/               事件模型、配置、日志、文本规则
+  core/               事件模型、配置、日志、文本规则、运行时等待
+  proto/              手写 protobuf wire 编解码（B站/快手共用）
   ws/                 自研 RFC6455 WebSocket 客户端（TLS 走系统 SChannel）
   http/               本地纯 HTTP GET→JSON
-  douyin/ youtube/ wechat/ bilibili/   四个平台连接器
+  douyin/ youtube/ wechat/ bilibili/ kuaishou/   五个平台连接器
   tts/                队列/节流 + 语音桥/SAPI + WAV 音量/WinMM
   reader/             策略状态机（Event → Action）+ DH 节流
   app/                可执行程序 `danmaku`
@@ -69,6 +72,7 @@ scripts\start-rust.cmd --test "你好"       :: 合成并播放一句后退出
 **弹幕窗口**：托盘右键「显示弹幕窗口」打开（独立进程；关闭不影响采集，可再次打开）。窗口读取
 结构化事件流 `127.0.0.1:8796`（`ui.event_port` 可配），支持按类型过滤、搜索、暂停、复制、自动滚动。
 
+托盘「语音朗读（总开关）」可关闭/开启本地朗读（DH 转发不受影响，热生效）。
 托盘「切换直播间」可改抖音/B站房号（约 1–3 秒热重连，不重启进程）或快手直播间 id（写入后需重启朗读器生效）。
 
 控制台指令（仅可见控制台/`start-rust.cmd` 模式）：`help`、`room <抖音房号>`、`biliroom <B站房号>`、
@@ -79,7 +83,7 @@ scripts\start-rust.cmd --test "你好"       :: 合成并播放一句后退出
 
 复制 `config.example.json` 为 `config.json`（不入库）。主要字段：
 `douyin/bilibili/wechat/youtube/kuaishou.enabled` 与房间号、`tts.*`（output=dh|bridge|both、dh_url、
-dh_min_interval_ms、volume、gap_seconds、latest_only、provider、bridge_base、bridge_tts_path、
+dh_min_interval_ms、volume、voice_enabled、gap_seconds、latest_only、provider、bridge_base、bridge_tts_path、
 bridge_health_path、engine_health）、`ui.event_port`、`read.*`（各类朗读开关、屏蔽词、模板、
 VIP 阈值/时长、字数上限等）。修改后 2 秒内热加载（平台房号会热重连）。
 
