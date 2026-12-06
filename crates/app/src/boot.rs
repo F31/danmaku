@@ -2,14 +2,9 @@
 
 use crate::event_hub::EventHub;
 use clap::Parser;
-use danmaku_bilibili::BilibiliClient;
 use danmaku_core::config::{Config, ConfigWatcher};
 use danmaku_core::log::{plain, set_logfile, YELLOW};
-use danmaku_douyin::DouyinClient;
-use danmaku_kuaishou::KuaishouClient;
 use danmaku_tts::Worker;
-use danmaku_wechat::WechatClient;
-use danmaku_youtube::YouTubeClient;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -17,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::console::console_loop;
 use crate::managed::{heartbeat_age_secs, should_stop_managed};
-use crate::shared::{persist, DouyinScope, Shared};
+use crate::shared::{persist, Shared};
 #[derive(Parser, Debug)]
 #[command(name = "danmaku", version, about = "弹幕采集器 (Rust)")]
 struct Args {
@@ -147,29 +142,7 @@ pub fn run() {
 
     let _ = set_logfile(base.join("logs").join("reader.log"));
     {
-        let mut parts: Vec<String> = Vec::new();
-        if cfg.douyin.enabled && !cfg.douyin.room_id.trim().is_empty() {
-            parts.push(format!("抖音:{}", cfg.douyin.room_id.trim()));
-        }
-        if cfg.bilibili.enabled && !cfg.bilibili.room_id.trim().is_empty() {
-            parts.push(format!("bilibili:{}", cfg.bilibili.room_id.trim()));
-        }
-        if cfg.wechat.enabled {
-            parts.push(format!("视频号:cdp:{}", cfg.wechat.cdp_port));
-        }
-        if cfg.youtube.enabled {
-            let t = if !cfg.youtube.video_id.trim().is_empty() {
-                cfg.youtube.video_id.trim()
-            } else {
-                cfg.youtube.channel.trim()
-            };
-            if !t.is_empty() {
-                parts.push(format!("YouTube:{t}"));
-            }
-        }
-        if cfg.kuaishou.enabled && !cfg.kuaishou.user_id.trim().is_empty() {
-            parts.push(format!("快手:{}", cfg.kuaishou.user_id.trim()));
-        }
+        let parts = crate::platforms::enabled_summaries(&cfg);
         let list = if parts.is_empty() {
             "(无)".to_string()
         } else {
@@ -263,80 +236,18 @@ pub fn run() {
         events.clone(),
     ));
 
-    let mut started = 0;
-    let mut handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
-    if cfg.douyin.enabled && !cfg.douyin.room_id.trim().is_empty() {
-        let client = DouyinClient::new(
-            douyin_room.clone(),
-            cfg.douyin.clone(),
-            base.clone(),
-            stop.clone(),
-            douyin_reconnect.clone(),
-            douyin_live_name.clone(),
-        );
-        let s = shared.clone();
-        handles.push(std::thread::spawn(move || {
-            client.run_scoped(move |room, generation, event| {
-                let scope = event.as_ref().map(|_| DouyinScope {
-                    room: room.to_owned(),
-                    generation,
-                });
-                s.set_douyin_scope(scope);
-                if let Some(event) = event {
-                    s.dispatch(event.platform, &event.event);
-                }
-            });
-        }));
-        started += 1;
-    }
-    if cfg.bilibili.enabled && !cfg.bilibili.room_id.trim().is_empty() {
-        let client = BilibiliClient::new(
-            bilibili_room.clone(),
-            cfg.bilibili.clone(),
-            stop.clone(),
-            bilibili_reconnect.clone(),
-        );
-        let s = shared.clone();
-        handles.push(std::thread::spawn(move || {
-            client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-        }));
-        started += 1;
-    }
-    if cfg.wechat.enabled {
-        let client = WechatClient::new(cfg.wechat.clone(), cfg.debug, stop.clone());
-        let s = shared.clone();
-        handles.push(std::thread::spawn(move || {
-            client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-        }));
-        started += 1;
-    }
-    if cfg.youtube.enabled {
-        let target = if !cfg.youtube.video_id.trim().is_empty() {
-            cfg.youtube.video_id.clone()
-        } else {
-            cfg.youtube.channel.clone()
-        };
-        if !target.trim().is_empty() {
-            let client = YouTubeClient::new(&target, cfg.youtube.clone(), stop.clone());
-            let s = shared.clone();
-            handles.push(std::thread::spawn(move || {
-                client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-            }));
-            started += 1;
-        }
-    }
-    if cfg.kuaishou.enabled && !cfg.kuaishou.user_id.trim().is_empty() {
-        let client = KuaishouClient::new(
-            cfg.kuaishou.user_id.clone(),
-            cfg.kuaishou.clone(),
-            stop.clone(),
-        );
-        let s = shared.clone();
-        handles.push(std::thread::spawn(move || {
-            client.run(move |ed| s.dispatch(ed.platform, &ed.event));
-        }));
-        started += 1;
-    }
+    let ctx = crate::platforms::SpawnCtx {
+        cfg: &cfg,
+        shared: &shared,
+        stop: &stop,
+        base: &base,
+        douyin_room: &douyin_room,
+        douyin_reconnect: &douyin_reconnect,
+        douyin_live_name: &douyin_live_name,
+        bilibili_room: &bilibili_room,
+        bilibili_reconnect: &bilibili_reconnect,
+    };
+    let (started, handles) = crate::platforms::spawn_enabled(&ctx);
 
     if started == 0 {
         plain(

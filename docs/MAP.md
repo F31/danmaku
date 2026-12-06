@@ -162,4 +162,8 @@ wait for go-ahead.
 - 2026-12-06: P1-5 split `crates/kuaishou/src` into `codec.rs` (protobuf/en/dec),
   `catalog.rs` (giftId→name/value), `page.rs` (stream-id/GraphQL/page_id); `lib.rs`
   re-exports the same public API. `cargo test` = 82; fmt/clippy clean.
+- 2026-12-06: P1-4 config/registry: new `app/platforms.rs` holds the spawner registry
+  (`SPAWNERS`), startup summary, room-change and structural-change diffs. `boot.rs`
+  408→319 lines; `apply_config` now delegates. Adding a platform = connector crate +
+  one spawner + config struct. `cargo test` = 85; fmt/clippy clean.
 

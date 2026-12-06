@@ -416,24 +416,11 @@ impl Shared {
     pub(crate) fn apply_config(&self, cfg: Config) {
         let (dy_room_changed, bili_room_changed, structural_changed) = {
             let old = self.cfg.lock().unwrap();
-            let dy = old.douyin.enabled
-                && cfg.douyin.enabled
-                && old.douyin.room_id != cfg.douyin.room_id;
-            let bili = old.bilibili.enabled
-                && cfg.bilibili.enabled
-                && old.bilibili.room_id != cfg.bilibili.room_id;
-            let structural = old.douyin.enabled != cfg.douyin.enabled
-                || old.douyin.ws_base != cfg.douyin.ws_base
-                || old.bilibili.enabled != cfg.bilibili.enabled
-                || old.wechat.enabled != cfg.wechat.enabled
-                || old.wechat.cdp_port != cfg.wechat.cdp_port
-                || old.youtube.enabled != cfg.youtube.enabled
-                || old.youtube.video_id != cfg.youtube.video_id
-                || old.youtube.channel != cfg.youtube.channel
-                || old.kuaishou.enabled != cfg.kuaishou.enabled
-                || old.kuaishou.user_id != cfg.kuaishou.user_id
-                || old.kuaishou.cookie != cfg.kuaishou.cookie;
-            (dy, bili, structural)
+            (
+                crate::platforms::douyin_room_changed(&old, &cfg),
+                crate::platforms::bilibili_room_changed(&old, &cfg),
+                crate::platforms::structural_changed(&old, &cfg),
+            )
         };
         if dy_room_changed {
             if let Ok(mut r) = self.douyin_room.write() {
