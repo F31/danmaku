@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-app"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-bilibili"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "danmaku-core",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "regex",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-douyin"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "danmaku-core",
  "danmaku-ws",
@@ -383,14 +383,14 @@ dependencies = [
 
 [[package]]
 name = "danmaku-http"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "danmaku-kuaishou"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "danmaku-core",
  "danmaku-proto",
@@ -402,11 +402,11 @@ dependencies = [
 
 [[package]]
 name = "danmaku-proto"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "danmaku-reader"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "danmaku-core",
  "rand",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-tts"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "danmaku-core",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-wechat"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "danmaku-core",
  "danmaku-http",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-ws"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "native-tls",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku-youtube"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "danmaku-core",
  "regex",
