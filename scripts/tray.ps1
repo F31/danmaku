@@ -80,6 +80,13 @@ function Write-Heartbeat {
 }
 
 function Get-EventPort {
+  $f = Join-Path $LogDir '.event_port'
+  if (Test-Path $f) {
+    try {
+      $p = [int]((Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1))
+      if ($p -gt 0) { return $p }
+    } catch {}
+  }
   $cfg = Get-Cfg
   if ($cfg -and $cfg.ui -and ($cfg.ui.PSObject.Properties.Name -contains 'event_port')) {
     try { return [int]$cfg.ui.event_port } catch {}

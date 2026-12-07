@@ -21,6 +21,7 @@ $script:stream = $null
 $script:pending = ''
 $script:lastTry = [DateTime]::MinValue
 $MaxEvents = 200
+$MaxLinesPerTick = 500
 $Kinds = @('Chat','Gift','EnterRoom','Follow','Like','Subscribe','SuperChat','EndLive','LiveStatus')
 
 $form = New-Object System.Windows.Forms.Form
@@ -146,6 +147,8 @@ function Pass-Filter([string]$kind, [string]$platform, [string]$content, [string
 
 function Add-Row($ev) {
   [void]$script:pendingRows.Add($ev)
+  # Keep only the newest rows awaiting the next paint (UI thread stays light).
+  while ($script:pendingRows.Count -gt $MaxEvents) { $script:pendingRows.RemoveAt(0) }
 }
 
 # Apply queued rows once per tick: batch repaint, keep newest first, preserve
@@ -237,11 +240,14 @@ function Read-Feed {
     }
   } catch { Disconnect-Feed; return }
 
-  while ($true) {
-    $idx = $script:pending.IndexOf("`n")
-    if ($idx -lt 0) { break }
-    $line = $script:pending.Substring(0, $idx).Trim()
-    $script:pending = $script:pending.Substring($idx + 1)
+  # Split once (not Substring per line); if a burst is huge, keep the newest N
+  # lines and drop the stale backlog so the UI never blocks on parsing.
+  $lines = $script:pending.Split("`n")
+  $script:pending = $lines[$lines.Length - 1]
+  $total = $lines.Length - 1
+  $startLine = [Math]::Max(0, $total - $MaxLinesPerTick)
+  for ($li = $startLine; $li -lt $total; $li++) {
+    $line = $lines[$li].Trim()
     if (-not $line) { continue }
     try { $j = $line | ConvertFrom-Json } catch { continue }
     if (-not $j.kind) { continue }

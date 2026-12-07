@@ -161,17 +161,35 @@ pub fn run() {
         );
     }
     let events = if cfg.ui.event_enabled && args.test.is_none() {
-        match EventHub::start(cfg.ui.event_port) {
+        let base_port = cfg.ui.event_port;
+        let attempts = if base_port == 0 { 1 } else { 11 };
+        let mut hub = None;
+        for off in 0..attempts {
+            let port = base_port.saturating_add(off);
+            if let Some(h) = EventHub::start(port) {
+                hub = Some(h);
+                break;
+            }
+        }
+        match hub {
             Some(h) => {
-                plain(&format!("事件流 127.0.0.1:{}", h.port()), "", "\n");
+                let actual = h.port();
+                plain(&format!("事件流 127.0.0.1:{actual}"), "", "\n");
+                if actual != base_port {
+                    plain(
+                        &format!("[warn] 端口 {base_port} 被占用，事件流已顺延到 {actual}"),
+                        YELLOW,
+                        "\n",
+                    );
+                }
+                let logs = base.join("logs");
+                let _ = std::fs::create_dir_all(&logs);
+                let _ = std::fs::write(logs.join(".event_port"), actual.to_string());
                 Some(h)
             }
             None => {
                 plain(
-                    &format!(
-                        "[warn] 事件流端口 {} 绑定失败（可能被占用）",
-                        cfg.ui.event_port
-                    ),
+                    &format!("[warn] 事件流端口 {base_port} 起连续 11 个端口均绑定失败"),
                     YELLOW,
                     "\n",
                 );
@@ -295,9 +313,11 @@ pub fn run() {
         if args.managed && last_hb_check.elapsed() >= Duration::from_secs(3) {
             last_hb_check = Instant::now();
             let age = heartbeat_age_secs(&hb_path);
-            if should_stop_managed(true, age, started.elapsed().as_secs_f64()) {
+            if should_stop_managed(true, age, started.elapsed().as_secs_f64())
+                && !crate::managed::tray_alive()
+            {
                 plain(
-                    "[managed] 托盘心跳丢失，按托管模式停止采集与朗读",
+                    "[managed] 托盘已退出（心跳过期且互斥量不存在），停止采集与朗读",
                     YELLOW,
                     "\n",
                 );
