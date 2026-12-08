@@ -208,14 +208,8 @@ pub fn run() {
     }
     let sapi_ps1 = base.join("sapi_tts.ps1");
     let log_dir = base.join("logs");
-    // SAPI file naming context: Douyin room, else Kuaishou user id, else empty.
-    let initial_room = if !cfg.douyin.room_id.trim().is_empty() {
-        cfg.douyin.room_id.clone()
-    } else if cfg.kuaishou.enabled {
-        cfg.kuaishou.user_id.clone()
-    } else {
-        String::new()
-    };
+    // SAPI file naming context: Douyin room only while Douyin is enabled.
+    let initial_room = crate::platforms::sapi_room_id(&cfg);
 
     if let Some(text) = &args.test {
         let w = Arc::new(Worker::new(&cfg.tts, sapi_ps1, log_dir));

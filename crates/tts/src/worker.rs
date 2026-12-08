@@ -14,8 +14,11 @@ const VOICE_KEEP: usize = 5;
 static VOICE_SEQ: AtomicU64 = AtomicU64::new(0);
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone)]
@@ -277,10 +280,7 @@ fn run_powershell(
     _env: &[(&str, String)],
     _timeout: Duration,
 ) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Other,
-        "SAPI is Windows-only",
-    ))
+    Err(std::io::Error::other("SAPI is Windows-only"))
 }
 
 /// Safe filename part: strip path/control chars, spaces and the `-` separator;

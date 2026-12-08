@@ -6,7 +6,7 @@
 
 use crate::platform::Platform;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Envelope {
@@ -83,6 +83,101 @@ impl Event {
             Event::EndLive => None,
         }
     }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Event::Chat { .. } => "Chat",
+            Event::Gift { .. } => "Gift",
+            Event::EnterRoom { .. } => "EnterRoom",
+            Event::Follow { .. } => "Follow",
+            Event::Like { .. } => "Like",
+            Event::Subscribe { .. } => "Subscribe",
+            Event::SuperChat { .. } => "SuperChat",
+            Event::EndLive => "EndLive",
+        }
+    }
+
+    pub fn actor(&self) -> Option<Actor> {
+        let (nick, uid) = match self {
+            Event::Chat { nick, uid, .. }
+            | Event::Gift { nick, uid, .. }
+            | Event::EnterRoom { nick, uid }
+            | Event::Follow { nick, uid }
+            | Event::Like { nick, uid, .. }
+            | Event::Subscribe { nick, uid, .. }
+            | Event::SuperChat { nick, uid, .. } => (nick, uid),
+            Event::EndLive => return None,
+        };
+        Some(Actor {
+            nick: nick.clone(),
+            uid: uid.clone(),
+        })
+    }
+
+    /// Kind-specific machine-readable payload. `body` remains display text only.
+    pub fn data(&self) -> Value {
+        match self {
+            Event::Chat { content, .. } => json!({ "content": content }),
+            Event::Gift {
+                item,
+                num,
+                diamond,
+                price_yuan,
+                group_id,
+                repeat_end,
+                content,
+                ..
+            } => json!({
+                "item": item,
+                "count": num,
+                "diamond": diamond,
+                "price_yuan": price_yuan,
+                "group": group_id,
+                "repeat_end": repeat_end,
+                "content": content,
+            }),
+            Event::EnterRoom { .. } | Event::Follow { .. } | Event::EndLive => json!({}),
+            Event::Like { count, .. } => json!({ "count": count }),
+            Event::Subscribe { item, num, .. } => json!({ "item": item, "count": num }),
+            Event::SuperChat { content, price, .. } => {
+                json!({ "content": content, "price": price })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRef {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Actor {
+    pub nick: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+}
+
+/// Stable local event-stream envelope (`v1`). Consumers switch on `kind` and read
+/// `data`; `body` is display text, not part of the machine contract.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireEvent {
+    pub v: u8,
+    pub id: String,
+    pub ts: f64,
+    pub platform: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<Actor>,
+    pub data: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,5 +193,59 @@ impl Envelope {
             kind: kind.into(),
             data,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gift_exposes_kind_actor_and_data() {
+        let ev = Event::Gift {
+            nick: "A".into(),
+            uid: Some("u1".into()),
+            item: "火箭".into(),
+            num: 3,
+            diamond: Some(100),
+            price_yuan: None,
+            group_id: Some("g1".into()),
+            repeat_end: Some(1),
+            content: None,
+        };
+        assert_eq!(ev.kind(), "Gift");
+        assert_eq!(ev.actor().unwrap().uid.as_deref(), Some("u1"));
+        let data = ev.data();
+        assert_eq!(data["item"], "火箭");
+        assert_eq!(data["count"], 3);
+        assert_eq!(data["group"], "g1");
+    }
+
+    #[test]
+    fn wire_event_is_stable_and_skips_absent_fields() {
+        let wire = WireEvent {
+            v: 1,
+            id: "gift-1".into(),
+            ts: 1.5,
+            platform: "抖音".into(),
+            kind: "Gift".into(),
+            room: Some(RoomRef {
+                id: "room1".into(),
+                generation: Some(2),
+            }),
+            actor: Some(Actor {
+                nick: "A".into(),
+                uid: None,
+            }),
+            data: json!({ "item": "火箭", "count": 1 }),
+            settled: Some(true),
+            body: None,
+        };
+        let v = serde_json::to_value(&wire).unwrap();
+        assert_eq!(v["v"], 1);
+        assert_eq!(v["room"]["generation"], 2);
+        assert_eq!(v["settled"], true);
+        assert!(v.get("body").is_none());
+        assert!(v["actor"].get("uid").is_none());
     }
 }

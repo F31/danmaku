@@ -18,8 +18,12 @@ $script:pendingRows = New-Object System.Collections.ArrayList
 $script:paused = $false
 $script:client = $null
 $script:stream = $null
+$script:connectResult = $null
+$script:feedPort = $Port
 $script:pending = ''
 $script:lastTry = [DateTime]::MinValue
+$ConnectTimeoutMs = 1500
+$RetryIntervalSeconds = 3
 $MaxEvents = 200
 $MaxLinesPerTick = 500
 $Kinds = @('Chat','Gift','EnterRoom','Follow','Like','Subscribe','SuperChat','EndLive','LiveStatus')
@@ -206,31 +210,84 @@ function Refresh-View {
   if ($auto.Checked -and $list.Items.Count -gt 0) { $list.EnsureVisible(0) }
 }
 
-function Disconnect-Feed {
+function Disconnect-Feed([string]$Reason = '未连接，重试中…') {
+  $script:lastTry = [DateTime]::Now
+  $script:connectResult = $null
   if ($script:client) { try { $script:client.Close() } catch {} }
   $script:client = $null
   $script:stream = $null
-  $script:status.Text = '未连接，重试中…'
+  $script:status.Text = $Reason
 }
 
+# daemon 在端口回退时把实际端口写入 logs/.event_port；每次重连都要重读，
+# 否则 8796→8797 或重启换端口后窗口会一直连旧端口。
+function Get-FeedPort {
+  $path = Join-Path (Split-Path $PSScriptRoot -Parent) 'logs\.event_port'
+  try {
+    $raw = [IO.File]::ReadAllText($path).Trim()
+    $parsed = 0
+    if ([int]::TryParse($raw, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) {
+      return $parsed
+    }
+  } catch {}
+  return $null
+}
+
+# 连接必须非阻塞：BeginConnect 只排队，由 120ms 定时器轮询结果。
+# 端口被防火墙丢包时，Connect 会卡十几秒并冻结 UI；这里 1.5 秒即放弃。
 function Ensure-Feed {
-  if ($script:client -and $script:client.Connected) { return }
+  $filePort = Get-FeedPort
+  $feedPort = if ($null -ne $filePort) { [int]$filePort } else { $Port }
+  # daemon 换端口时旧连接可能还“看着”Connected；文件给出新端口就主动重连。
+  if ($script:client -and $script:client.Connected) {
+    if ($null -ne $filePort -and $feedPort -ne $script:feedPort) { Disconnect-Feed }
+    return
+  }
+  if ($script:connectResult) { return }
   $now = [DateTime]::Now
-  if (($now - $script:lastTry).TotalSeconds -lt 2) { return }
+  if (($now - $script:lastTry).TotalSeconds -lt $RetryIntervalSeconds) { return }
   $script:lastTry = $now
+  $script:feedPort = $feedPort
   try {
     $c = New-Object System.Net.Sockets.TcpClient
-    $c.Connect('127.0.0.1', $Port)
     $script:client = $c
-    $script:stream = $c.GetStream()
-    $script:status.Text = "已连接 127.0.0.1:$Port"
+    $script:connectResult = $c.BeginConnect('127.0.0.1', $feedPort, $null, $null)
+    $script:status.Text = "正在连接 127.0.0.1:$feedPort…"
   } catch {
     Disconnect-Feed
   }
 }
 
+function Poll-Connect {
+  if (-not $script:connectResult) { return }
+  $c = $script:client
+  if (-not $c) { $script:connectResult = $null; return }
+  # WaitOne(0) 只查完成状态；绝不在 UI 线程上等待。
+  if ($script:connectResult.AsyncWaitHandle.WaitOne(0)) {
+    try {
+      $c.EndConnect($script:connectResult)
+      $script:stream = $c.GetStream()
+      $script:connectResult = $null
+      $script:status.Text = "已连接 127.0.0.1:$($script:feedPort)"
+    } catch {
+      Disconnect-Feed
+    }
+    return
+  }
+  if (([DateTime]::Now - $script:lastTry).TotalMilliseconds -ge $ConnectTimeoutMs) {
+    Disconnect-Feed '未连接（连接超时），重试中…'
+  }
+}
+
 function Read-Feed {
   if (-not $script:stream) { return }
+  # 对端 FIN/RST 不会改 TcpClient.Connected 的缓存值；Poll+Available 才能发现空闲断线。
+  try {
+    if ($script:client.Client.Poll(0, [System.Net.Sockets.SelectMode]::SelectRead) -and $script:client.Available -eq 0) {
+      Disconnect-Feed
+      return
+    }
+  } catch { Disconnect-Feed; return }
   try {
     while ($script:stream.DataAvailable) {
       $buf = New-Object byte[] 8192
@@ -251,6 +308,9 @@ function Read-Feed {
     if (-not $line) { continue }
     try { $j = $line | ConvertFrom-Json } catch { continue }
     if (-not $j.kind) { continue }
+    # Gift has two events: settled=false (show immediately) and settled=true
+    # (final total for consumers). The window shows the stream, not the total.
+    if ($j.kind -eq 'Gift' -and $j.settled -eq $true) { continue }
     $time = [DateTime]::Now.ToString('HH:mm:ss')
     if ($null -ne $j.ts) {
       try {
@@ -258,8 +318,8 @@ function Read-Feed {
       } catch {}
     }
     $uid = ''
-    if ($null -ne $j.uid) { $uid = [string]$j.uid }
-    elseif ($j.event -and $j.event.uid) { $uid = [string]$j.event.uid }
+    if ($j.actor -and $j.actor.uid) { $uid = [string]$j.actor.uid }
+    elseif ($null -ne $j.uid) { $uid = [string]$j.uid }
     $ev = [pscustomobject]@{
       time = $time
       platform = [string]$j.platform
@@ -284,6 +344,7 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 120
 $timer.add_Tick({
   Ensure-Feed
+  Poll-Connect
   Read-Feed
   Flush-Rows
 })

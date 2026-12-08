@@ -57,7 +57,7 @@ Read `MAP.md` first, then the ADRs that matter now in `DECISIONS.md`.
   (ADR-002). Rollback = run the reference repo.
 - Workspace tests now 66 (core 11, ws 3, http 2, douyin 11, youtube 10, wechat 4,
   bilibili 6, tts 7, reader 8, app 4). Run: `cargo test` in the repo root.
-  Use the Windows cargo on PATH: `set PATH=E:\projects\nai\target-windows\tool-cache\cargo\bin;%PATH%`.
+  Use the Windows cargo on PATH: `set PATH=%USERPROFILE%\.cargo\bin;%PATH%`.
 
 ## Key facts for the next session
 

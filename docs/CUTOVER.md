@@ -14,7 +14,7 @@ target\debug\danmaku.exe  --help
 Build first if needed (with the Windows cargo on PATH):
 
 ```
-set PATH=E:\projects\nai\target-windows\tool-cache\cargo\bin;%PATH%
+set PATH=%USERPROFILE%\.cargo\bin;%PATH%
 cd /d E:\projects\danmaku
 cargo build --release -p danmaku-app
 ```

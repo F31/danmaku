@@ -148,3 +148,17 @@ integrated into the 1s drain loop rather than a second writer thread (avoids sha
 4. CDP DOM scraping for WeChat (brittle selectors).
 5. Three independent throttles + per-platform latest-only + VIP bypass semantics.
 6. Platform string inconsistency (`"bilibili"` vs `"B站"`) is a routing/log key.
+## ADR-012: Generic event contract; digital-human adapters live in the consumer
+
+Status: accepted (2026-12-08)
+Context: The sender had grown a consumer-specific protocol branch (loopback detection,
+social payload) inside the core path. That inverted the dependency: the generic collector
+knew the consumer's schema and port, and the coupling produced a real port collision.
+Decision: The core emits one versioned event envelope (`v`, `id`, `ts`, `platform`,
+`kind`, `room`, `actor`, `data`, `settled`, `body`) over the existing local TCP stream.
+Gift combo normalization stays in the core and is exposed as `settled=true`; consumers
+decide whether to thank, how to throttle, and how to map the envelope to their own API.
+No consumer-specific protocol, endpoint, or brand appears in the core.
+Consequences: `tts.dh_protocol` is removed; adapters are consumer-owned. The
+contract is documented in `docs/EVENT_CONTRACT.md`. The stream remains localhost
+best-effort; consumers re-read `logs/.event_port` and dedupe by `id`.

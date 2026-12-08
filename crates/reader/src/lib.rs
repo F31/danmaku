@@ -30,6 +30,19 @@ impl Action {
     }
 }
 
+/// Platform-normalized final gift. Emitted after combo aggregation, even when local
+/// gift TTS is disabled, so external consumers can react without re-aggregating.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettledGift {
+    pub platform: Platform,
+    pub nick: String,
+    pub uid: Option<String>,
+    pub item: String,
+    pub num: i64,
+    pub value: i64,
+    pub group: Option<String>,
+}
+
 pub struct Dedupe {
     seconds: f64,
     map: HashMap<String, f64>,
@@ -170,6 +183,7 @@ pub struct Policy {
     vip: VipRegistry,
     picker: TemplatePicker,
     dy: HashMap<String, DyAgg>,
+    settlements: Vec<SettledGift>,
     combo_wait: f64,
     debug: bool,
 }
@@ -185,9 +199,41 @@ impl Policy {
             vip,
             picker: TemplatePicker::default(),
             dy: HashMap::new(),
+            settlements: Vec::new(),
             combo_wait,
             debug,
         }
+    }
+
+    pub fn take_settlements(&mut self) -> Vec<SettledGift> {
+        std::mem::take(&mut self.settlements)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_gift(
+        &mut self,
+        platform: Platform,
+        nick: &str,
+        uid: Option<&str>,
+        item: &str,
+        num: i64,
+        value: i64,
+        group: Option<&str>,
+    ) {
+        let item = item.trim();
+        self.settlements.push(SettledGift {
+            platform,
+            nick: nick.to_string(),
+            uid: uid.map(str::to_owned),
+            item: if item.is_empty() {
+                "礼物".to_string()
+            } else {
+                item.to_string()
+            },
+            num: num.max(1),
+            value,
+            group: group.filter(|g| !g.is_empty()).map(str::to_owned),
+        });
     }
 
     fn template(&self, kind: &str) -> Value {
@@ -389,6 +435,15 @@ impl Policy {
         let Some(ent) = self.dy.remove(key) else {
             return Vec::new();
         };
+        self.record_gift(
+            Platform::Douyin,
+            &ent.name,
+            ent.uid.as_deref(),
+            &ent.item,
+            ent.num,
+            ent.value,
+            ent.source_group.as_deref(),
+        );
         let mut actions =
             self.voice_gift(&ent.name, &ent.item, ent.num, ent.value, ent.uid.as_deref());
         if let Some(group) = ent.source_group {
@@ -401,6 +456,7 @@ impl Policy {
 
     pub fn clear_douyin_combos(&mut self) {
         self.dy.clear();
+        self.settlements.clear();
     }
 
     pub fn flush_douyin(&mut self, now: f64) -> Vec<Action> {
@@ -483,6 +539,7 @@ impl Policy {
             let _ = flush;
             Vec::new()
         } else {
+            self.record_gift(platform, nick, uid, item, num, value, group_id);
             self.voice_gift(nick, item, num, value, uid)
         }
     }
@@ -693,6 +750,7 @@ impl Policy {
     /// Drop pending Douyin combo state (used when the room changes).
     pub fn clear_douyin(&mut self) {
         self.dy.clear();
+        self.settlements.clear();
     }
 }
 
@@ -932,6 +990,58 @@ mod tests {
             .is_empty());
         assert!(p.flush_douyin(1.0).is_empty()); // combo_wait 1.8 default
         assert_eq!(p.flush_douyin(2.0).len(), 1);
+    }
+
+    #[test]
+    fn settled_gift_is_emitted_even_when_local_gift_tts_is_off() {
+        let read = ReadCfg {
+            gifts: false,
+            ..Default::default()
+        };
+        let mut p = Policy::new(read, false);
+        let gid = Some("G1");
+        assert!(p
+            .handle(
+                Platform::Douyin,
+                &gift("A", "花", 1, Some(5), None, gid, 0),
+                0.0
+            )
+            .is_empty());
+        assert!(p
+            .handle(
+                Platform::Douyin,
+                &gift("A", "花", 3, Some(5), None, gid, 0),
+                0.1
+            )
+            .is_empty());
+        let out = p.handle(
+            Platform::Douyin,
+            &gift("A", "花", 2, Some(5), None, gid, 1),
+            0.2,
+        );
+        assert!(out.is_empty());
+        let settled = p.take_settlements();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].platform, Platform::Douyin);
+        assert_eq!(settled[0].num, 3);
+        assert_eq!(settled[0].group.as_deref(), Some("G1"));
+        assert_eq!(settled[0].value, 5);
+    }
+
+    #[test]
+    fn non_douyin_gift_settles_immediately() {
+        let mut p = Policy::new(ReadCfg::default(), false);
+        p.handle(
+            Platform::Bilibili,
+            &gift("B", "花", 2, None, Some(1.5), None, 0),
+            0.0,
+        );
+        let settled = p.take_settlements();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].platform, Platform::Bilibili);
+        assert_eq!(settled[0].num, 2);
+        assert_eq!(settled[0].value, 15);
+        assert!(p.take_settlements().is_empty());
     }
 
     #[test]

@@ -170,16 +170,35 @@ pub(crate) fn bilibili_room_changed(old: &Config, new: &Config) -> bool {
     old.bilibili.enabled && new.bilibili.enabled && old.bilibili.room_id != new.bilibili.room_id
 }
 
+/// SAPI file naming context: Douyin room only while Douyin is enabled;
+/// otherwise Kuaishou user id, otherwise empty.
+pub(crate) fn sapi_room_id(cfg: &Config) -> String {
+    if cfg.douyin.enabled && !cfg.douyin.room_id.trim().is_empty() {
+        cfg.douyin.room_id.clone()
+    } else if cfg.kuaishou.enabled {
+        cfg.kuaishou.user_id.clone()
+    } else {
+        String::new()
+    }
+}
+
+/// Douyin room polling is only meaningful when Douyin is enabled and a room is set.
+pub(crate) fn douyin_poll_enabled(cfg: &Config, room: &str) -> bool {
+    cfg.douyin.enabled && !room.trim().is_empty()
+}
+
 /// Changes that need a restart (enable/disable, ports, cookies, targets).
 pub(crate) fn structural_changed(old: &Config, new: &Config) -> bool {
     old.douyin.enabled != new.douyin.enabled
         || old.douyin.ws_base != new.douyin.ws_base
         || old.bilibili.enabled != new.bilibili.enabled
+        || old.bilibili.cookie != new.bilibili.cookie
         || old.wechat.enabled != new.wechat.enabled
         || old.wechat.cdp_port != new.wechat.cdp_port
         || old.youtube.enabled != new.youtube.enabled
         || old.youtube.video_id != new.youtube.video_id
         || old.youtube.channel != new.youtube.channel
+        || old.youtube.cookie != new.youtube.cookie
         || old.kuaishou.enabled != new.kuaishou.enabled
         || old.kuaishou.user_id != new.kuaishou.user_id
         || old.kuaishou.cookie != new.kuaishou.cookie
@@ -203,6 +222,32 @@ mod tests {
         assert!(!structural_changed(&a, &b));
         b.kuaishou.enabled = true;
         assert!(structural_changed(&a, &b));
+    }
+
+    #[test]
+    fn cookie_changes_are_structural() {
+        let a = Config::default();
+        let mut b = Config::default();
+        b.bilibili.cookie = "SESSDATA=x".into();
+        assert!(structural_changed(&a, &b));
+        let mut c = Config::default();
+        c.youtube.cookie = "SID=y".into();
+        assert!(structural_changed(&a, &c));
+    }
+
+    #[test]
+    fn disabled_douyin_does_not_poll_or_name() {
+        let mut cfg = Config::default();
+        cfg.douyin.room_id = "12345".into();
+        cfg.kuaishou.enabled = true;
+        cfg.kuaishou.user_id = "ks-user".into();
+        assert!(douyin_poll_enabled(&cfg, &cfg.douyin.room_id));
+        assert_eq!(sapi_room_id(&cfg), "12345");
+        cfg.douyin.enabled = false;
+        assert!(!douyin_poll_enabled(&cfg, &cfg.douyin.room_id));
+        assert_eq!(sapi_room_id(&cfg), "ks-user");
+        cfg.kuaishou.enabled = false;
+        assert_eq!(sapi_room_id(&cfg), "");
     }
 
     #[test]

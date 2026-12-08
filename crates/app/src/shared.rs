@@ -2,10 +2,10 @@
 
 use crate::event_hub::EventHub;
 use danmaku_core::config::Config;
-use danmaku_core::event::Event;
+use danmaku_core::event::{Actor, Event, RoomRef, WireEvent};
 use danmaku_core::log::{plain, YELLOW};
 use danmaku_core::platform::Platform;
-use danmaku_reader::{Action, DhThrottle, Policy};
+use danmaku_reader::{Action, DhThrottle, Policy, SettledGift};
 use danmaku_tts::Worker;
 use reqwest::blocking::Client;
 use serde_json::{json, Map, Value};
@@ -35,61 +35,26 @@ pub(crate) struct DouyinScope {
     pub(crate) generation: u32,
 }
 
-static NEXT_SOCIAL_EVENT: AtomicU64 = AtomicU64::new(1);
+static NEXT_EVENT: AtomicU64 = AtomicU64::new(1);
 
-fn nai_social_id(action: &Action, unix_ms: u128) -> String {
-    if action.tag == "gift" {
-        if let Some(group) = action.extra.get("gift_group").and_then(Value::as_str) {
-            let mut hash = DefaultHasher::new();
-            group.hash(&mut hash);
-            return format!("gift-{:016x}", hash.finish());
-        }
-    }
-    let serial = NEXT_SOCIAL_EVENT.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{unix_ms}-{serial}", std::process::id())
+fn new_event_id(kind: &str) -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let serial = NEXT_EVENT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{ms}-{serial}", kind.to_lowercase())
 }
 
-fn nai_loopback(url: &str, protocol: &str) -> bool {
-    match protocol {
-        "auto" => url.trim_end_matches('/') == "http://127.0.0.1:8796",
-        "nai_v1" => reqwest::Url::parse(url).is_ok_and(|url| {
-            url.scheme() == "http"
-                && url.host_str() == Some("127.0.0.1")
-                && url.path() == "/"
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-        }),
-        _ => false,
+fn settled_gift_id(platform: Platform, room: Option<&RoomRef>, gift: &SettledGift) -> String {
+    if let Some(group) = &gift.group {
+        let mut hash = DefaultHasher::new();
+        platform.as_str().hash(&mut hash);
+        room.map(|r| (&r.id, r.generation)).hash(&mut hash);
+        group.hash(&mut hash);
+        return format!("gift-{:016x}", hash.finish());
     }
-}
-
-fn nai_social_payload(
-    action: &Action,
-    scope: &DouyinScope,
-    unix_ms: u64,
-    event_id: &str,
-) -> Option<Value> {
-    let nick = action.extra.get("nick")?.as_str()?;
-    let mut body = json!({
-        "version": 1, "source": "danmaku", "platform": "抖音", "kind": action.tag,
-        "room": scope.room, "generation": scope.generation, "occurred_at_ms": unix_ms,
-        "event_id": event_id, "nick": nick,
-    });
-    if let Some(uid) = action.extra.get("uid").and_then(Value::as_str) {
-        body["uid"] = json!(uid);
-    }
-    match action.tag.as_str() {
-        "join" => {}
-        "gift" => {
-            body["gift_item"] = action.extra.get("gift_item")?.clone();
-            body["gift_num"] = action.extra.get("gift_num")?.clone();
-            body["settled"] = json!(true);
-        }
-        _ => return None,
-    }
-    Some(body)
+    new_event_id("gift")
 }
 
 pub(crate) struct Shared {
@@ -160,43 +125,98 @@ impl Shared {
         }
     }
 
-    fn exec(&self, actions: Vec<Action>, scope: Option<&DouyinScope>) {
+    fn room_for(&self, platform: Platform, scope: Option<&DouyinScope>) -> Option<RoomRef> {
+        if platform == Platform::Douyin {
+            return scope.map(|s| RoomRef {
+                id: s.room.clone(),
+                generation: Some(s.generation),
+            });
+        }
+        let id = {
+            let c = self.cfg.lock().unwrap();
+            match platform {
+                Platform::Bilibili => c.bilibili.room_id.clone(),
+                Platform::YouTube => c.youtube.video_id.clone(),
+                Platform::Kuaishou => c.kuaishou.user_id.clone(),
+                Platform::WeChat => String::new(),
+                Platform::Douyin => unreachable!(),
+            }
+        };
+        (!id.trim().is_empty()).then_some(RoomRef {
+            id,
+            generation: None,
+        })
+    }
+
+    fn publish_event(&self, platform: Platform, event: &Event, scope: Option<&DouyinScope>) {
+        let (kind, body) = describe_event(event);
+        danmaku_core::log::event_line(platform.as_str(), "", &kind, &body);
+        let Some(hub) = &self.events else { return };
+        let wire = WireEvent {
+            v: 1,
+            id: new_event_id(&kind),
+            ts: now_secs(),
+            platform: platform.as_str().to_string(),
+            kind,
+            room: self.room_for(platform, scope),
+            actor: event.actor(),
+            data: event.data(),
+            settled: if matches!(event, Event::Gift { .. }) {
+                Some(false)
+            } else {
+                None
+            },
+            body: Some(body),
+        };
+        if let Ok(line) = serde_json::to_string(&wire) {
+            hub.publish(&line);
+        }
+    }
+
+    fn publish_settled(&self, gift: &SettledGift, scope: Option<&DouyinScope>) {
+        let Some(hub) = &self.events else { return };
+        let room = self.room_for(gift.platform, scope);
+        let wire = WireEvent {
+            v: 1,
+            id: settled_gift_id(gift.platform, room.as_ref(), gift),
+            ts: now_secs(),
+            platform: gift.platform.as_str().to_string(),
+            kind: "Gift".to_string(),
+            room,
+            actor: Some(Actor {
+                nick: gift.nick.clone(),
+                uid: gift.uid.clone(),
+            }),
+            data: json!({
+                "item": &gift.item,
+                "count": gift.num,
+                "value": gift.value,
+                "value_unit": "diamond",
+                "group": &gift.group,
+            }),
+            settled: Some(true),
+            body: None,
+        };
+        if let Ok(line) = serde_json::to_string(&wire) {
+            hub.publish(&line);
+        }
+    }
+
+    fn exec(&self, actions: Vec<Action>) {
         if self.print_only {
             return;
         }
-        let (output, dh_url, dh_protocol, interval, voice_enabled) = {
+        let (output, dh_url, interval, voice_enabled) = {
             let c = self.cfg.lock().unwrap();
             (
                 c.tts.output.to_lowercase(),
                 c.tts.dh_url.clone(),
-                c.tts.dh_protocol.clone(),
                 c.tts.dh_min_interval_ms as f64 / 1000.0,
                 c.tts.voice_enabled,
             )
         };
-        for mut a in actions {
-            if (output == "dh" || output == "both")
-                && (dh_protocol == "nai_v1" || nai_loopback(&dh_url, &dh_protocol))
-                && matches!(a.tag.as_str(), "join" | "gift")
-            {
-                let utc = SystemTime::now().duration_since(UNIX_EPOCH).ok();
-                if let Some((scope, time)) = scope
-                    .zip(utc)
-                    .filter(|_| nai_loopback(&dh_url, &dh_protocol))
-                {
-                    let id = nai_social_id(&a, time.as_millis());
-                    if let Some(body) = nai_social_payload(&a, scope, time.as_millis() as u64, &id)
-                    {
-                        self.post_dh(&body, &dh_url);
-                    }
-                }
-            } else if output == "dh" || output == "both" {
-                if let Some(scope) = scope.filter(|_| nai_loopback(&dh_url, &dh_protocol)) {
-                    if a.extra.get("platform").and_then(Value::as_str) == Some("抖音") {
-                        a.extra["room"] = json!(scope.room);
-                        a.extra["generation"] = json!(scope.generation);
-                    }
-                }
+        for a in actions {
+            if output == "dh" || output == "both" {
                 let direct =
                     a.priority == "vip" || !a.tag.starts_with("comment") || interval <= 0.0;
                 if direct {
@@ -218,32 +238,22 @@ impl Shared {
     }
 
     pub(crate) fn dispatch(&self, platform: Platform, event: &Event) {
-        let (kind, body) = describe_event(event);
-        danmaku_core::log::event_line(platform.as_str(), "", &kind, &body);
-        if let Some(hub) = &self.events {
-            let ev = serde_json::to_value(event).unwrap_or(Value::Null);
-            let line = json!({
-                "ts": now_secs(),
-                "platform": platform.as_str(),
-                "kind": kind,
-                "body": body,
-                "uid": event.uid(),
-                "event": ev,
-            })
-            .to_string();
-            hub.publish(&line);
-        }
-        let (actions, scope) = {
-            let scope = self.douyin_scope.lock().unwrap();
-            let mut p = self.policy.lock().unwrap();
-            let scope = if platform == Platform::Douyin {
-                scope.clone()
-            } else {
-                None
-            };
-            (p.handle(platform, event, now_secs()), scope)
+        let scope = if platform == Platform::Douyin {
+            self.douyin_scope.lock().unwrap().clone()
+        } else {
+            None
         };
-        self.exec(actions, scope.as_ref());
+        self.publish_event(platform, event, scope.as_ref());
+        let (actions, settlements) = {
+            let mut p = self.policy.lock().unwrap();
+            let actions = p.handle(platform, event, now_secs());
+            let settlements = p.take_settlements();
+            (actions, settlements)
+        };
+        for gift in &settlements {
+            self.publish_settled(gift, scope.as_ref());
+        }
+        self.exec(actions);
     }
 
     pub(crate) fn set_douyin_scope(&self, next: Option<DouyinScope>) {
@@ -288,7 +298,7 @@ impl Shared {
                     self.dh_idle.store(false, Ordering::SeqCst);
                 } else if !self.dh_idle.swap(true, Ordering::SeqCst) {
                     let notice = if reason == Some("scope_mismatch") {
-                        "[DH] 抖音房间或连接代次已变，请在 NAI 直播页关闭并重新开启弹幕接收"
+                        "[DH] 抖音房间或连接代次已变，请重新开启弹幕接收"
                     } else {
                         "[DH] 数字人未连线/未入队, 弹幕暂不转发"
                     };
@@ -305,13 +315,18 @@ impl Shared {
 
     pub(crate) fn tick(&self) {
         let now = now_secs();
-        let (actions, scope) = {
-            let scope = self.douyin_scope.lock().unwrap();
+        let scope = self.douyin_scope.lock().unwrap().clone();
+        let (actions, settlements) = {
             let mut p = self.policy.lock().unwrap();
-            (p.flush_douyin(now), scope.clone())
+            let actions = p.flush_douyin(now);
+            let settlements = p.take_settlements();
+            (actions, settlements)
         };
+        for gift in &settlements {
+            self.publish_settled(gift, scope.as_ref());
+        }
         if !actions.is_empty() {
-            self.exec(actions, scope.as_ref());
+            self.exec(actions);
         }
         let next = {
             let mut d = self.dh.lock().unwrap();
@@ -332,13 +347,19 @@ impl Shared {
                 }
             };
             if due {
-                let ws_base = self.cfg.lock().unwrap().douyin.ws_base.clone();
                 let room = self
                     .douyin_room
                     .read()
                     .map(|g| g.clone())
                     .unwrap_or_default();
-                if !room.trim().is_empty() {
+                let (ws_base, poll_douyin) = {
+                    let cfg = self.cfg.lock().unwrap();
+                    (
+                        cfg.douyin.ws_base.clone(),
+                        crate::platforms::douyin_poll_enabled(&cfg, &room),
+                    )
+                };
+                if poll_douyin {
                     if let Some((name, live)) = fetch_douyin_room_info(&ws_base, room.trim()) {
                         if let Ok(mut n) = self.douyin_live_name.write() {
                             *n = name.clone();
@@ -375,17 +396,21 @@ impl Shared {
                                 "抖音", &body, live, !live, false, false,
                             );
                             if let Some(hub) = &self.events {
-                                let line = json!({
-                                    "ts": now,
-                                    "platform": "抖音",
-                                    "kind": "LiveStatus",
-                                    "body": body,
-                                    "uid": Value::Null,
-                                    "live": live,
-                                    "event": Value::Null,
-                                })
-                                .to_string();
-                                hub.publish(&line);
+                                let wire = WireEvent {
+                                    v: 1,
+                                    id: new_event_id("LiveStatus"),
+                                    ts: now,
+                                    platform: Platform::Douyin.as_str().to_string(),
+                                    kind: "LiveStatus".to_string(),
+                                    room: self.room_for(Platform::Douyin, scope.as_ref()),
+                                    actor: None,
+                                    data: json!({ "live": live, "name": name }),
+                                    settled: None,
+                                    body: Some(body),
+                                };
+                                if let Ok(line) = serde_json::to_string(&wire) {
+                                    hub.publish(&line);
+                                }
                             }
                         }
                     }
@@ -415,12 +440,13 @@ impl Shared {
     }
 
     pub(crate) fn apply_config(&self, cfg: Config) {
-        let (dy_room_changed, bili_room_changed, structural_changed) = {
+        let (dy_room_changed, bili_room_changed, structural_changed, douyin_disabled) = {
             let old = self.cfg.lock().unwrap();
             (
                 crate::platforms::douyin_room_changed(&old, &cfg),
                 crate::platforms::bilibili_room_changed(&old, &cfg),
                 crate::platforms::structural_changed(&old, &cfg),
+                old.douyin.enabled && !cfg.douyin.enabled,
             )
         };
         let voice_off = {
@@ -459,6 +485,24 @@ impl Shared {
                 "",
                 "\n",
             );
+        }
+        if douyin_disabled {
+            if let Ok(mut r) = self.douyin_room.write() {
+                r.clear();
+            }
+            if let Some(w) = &self.worker {
+                w.set_room_id(crate::platforms::sapi_room_id(&cfg));
+                w.set_room_name("");
+            }
+            if let Ok(mut n) = self.douyin_live_name.write() {
+                n.clear();
+            }
+            *self.last_room_name.lock().unwrap() = String::new();
+            *self.last_name_fetch.lock().unwrap() = 0.0;
+            *self.douyin_live.lock().unwrap() = None;
+            *self.live_poll.lock().unwrap() = None;
+            *self.live_streak.lock().unwrap() = 0;
+            plain("[config] 抖音已禁用，不再轮询房间信息", "", "\n");
         }
         if bili_room_changed {
             if let Ok(mut r) = self.bilibili_room.write() {
@@ -747,41 +791,109 @@ mod tests {
 }
 
 #[cfg(test)]
-mod nai_social_tests {
+mod wire_tests {
     use super::*;
 
+    fn gift(group: Option<&str>) -> SettledGift {
+        SettledGift {
+            platform: Platform::Douyin,
+            nick: "A".into(),
+            uid: Some("u1".into()),
+            item: "火箭".into(),
+            num: 3,
+            value: 100,
+            group: group.map(str::to_owned),
+        }
+    }
+
     #[test]
-    fn nai_forwards_scoped_settlement_with_uid_and_without_legacy_fields() {
-        let scope = DouyinScope {
-            room: "room1".into(),
-            generation: 2,
+    fn event_ids_are_unique_for_raw_events() {
+        assert_ne!(new_event_id("Chat"), new_event_id("Chat"));
+        assert!(new_event_id("Chat").starts_with("chat-"));
+    }
+
+    #[test]
+    fn settled_gift_id_is_stable_per_room_and_group() {
+        let room = RoomRef {
+            id: "room1".into(),
+            generation: Some(2),
         };
-        let mut action = Action {
-            text: "legacy template".into(),
-            tag: "gift".into(),
-            priority: "high".into(),
-            extra: json!({"nick":"示例","uid":"private","gift_group":"42","gift_item":"小心心","gift_num":7}),
+        let a = settled_gift_id(Platform::Douyin, Some(&room), &gift(Some("g1")));
+        let b = settled_gift_id(Platform::Douyin, Some(&room), &gift(Some("g1")));
+        assert_eq!(a, b);
+        let other_room = RoomRef {
+            id: "room1".into(),
+            generation: Some(3),
         };
-        let id = nai_social_id(&action, 123);
-        assert_eq!(id, nai_social_id(&action, 124));
-        let gift = nai_social_payload(&action, &scope, 123, &id).unwrap();
-        assert_eq!(gift["room"], "room1");
-        assert_eq!(gift["generation"], 2);
-        assert_eq!(gift["gift_num"], 7);
-        assert_eq!(gift["settled"], true);
-        assert!(
-            gift.get("text").is_none()
-                && gift["uid"] == "private"
-                && gift.get("gift_group").is_none()
+        assert_ne!(
+            a,
+            settled_gift_id(Platform::Douyin, Some(&other_room), &gift(Some("g1")))
         );
-        action.tag = "join".into();
-        let join = nai_social_payload(&action, &scope, 123, "join1").unwrap();
-        assert_eq!(join["kind"], "join");
-        assert!(join.get("gift_num").is_none());
-        assert_ne!(nai_social_id(&action, 124), nai_social_id(&action, 124));
-        assert!(nai_loopback("http://127.0.0.1:8796/", "auto"));
-        assert!(nai_loopback("http://127.0.0.1:55123", "nai_v1"));
-        assert!(!nai_loopback("http://example.test:55123", "nai_v1"));
-        assert!(!nai_loopback("http://127.0.0.1:8795", "auto"));
+        assert!(!settled_gift_id(Platform::Douyin, Some(&room), &gift(None)).is_empty());
+    }
+
+    #[test]
+    fn event_stream_has_raw_and_settled_gift() {
+        use crate::event_hub::EventHub;
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpStream;
+
+        let hub = EventHub::start(0).unwrap();
+        let port = hub.port();
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let mut cfg = Config::default();
+        cfg.tts.output = "bridge".into();
+        cfg.tts.voice_enabled = false;
+        let s = Arc::new(Shared::new(
+            cfg,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            false,
+            Arc::new(RwLock::new(String::new())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(RwLock::new(String::new())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(RwLock::new(String::new())),
+            Some(hub),
+        ));
+        s.set_douyin_scope(Some(DouyinScope {
+            room: "room1".into(),
+            generation: 7,
+        }));
+        s.dispatch(
+            Platform::Douyin,
+            &Event::Gift {
+                nick: "A".into(),
+                uid: Some("u1".into()),
+                item: "火箭".into(),
+                num: 2,
+                diamond: Some(100),
+                price_yuan: None,
+                group_id: Some("g1".into()),
+                repeat_end: Some(1),
+                content: None,
+            },
+        );
+
+        let mut reader = BufReader::new(stream);
+        let mut read = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let raw = read();
+        let settled = read();
+        assert_eq!(raw["kind"], "Gift");
+        assert_eq!(raw["settled"], false);
+        assert_eq!(raw["room"]["generation"], 7);
+        assert_eq!(settled["settled"], true);
+        assert_eq!(settled["data"]["count"], 2);
+        assert_eq!(settled["data"]["group"], "g1");
+        assert_eq!(settled["room"]["generation"], 7);
     }
 }

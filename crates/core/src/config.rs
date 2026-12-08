@@ -171,8 +171,6 @@ pub struct TtsCfg {
     pub timeout_sec: i64,
     pub output: String,
     pub dh_url: String,
-    /// auto recognizes NAI's default loopback address; nai_v1 opts into an alternate loopback port.
-    pub dh_protocol: String,
     pub dh_min_interval_ms: i64,
     /// Generic HTTP TTS bridge contract (any engine behind it returning WAV).
     pub bridge_tts_path: String,
@@ -196,7 +194,6 @@ impl Default for TtsCfg {
             timeout_sec: 60,
             output: "dh".into(),
             dh_url: "http://127.0.0.1:8795".into(),
-            dh_protocol: "auto".into(),
             dh_min_interval_ms: 10000,
             bridge_tts_path: "/api/tts".into(),
             bridge_health_path: "/api/health".into(),
