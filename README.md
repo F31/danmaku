@@ -70,7 +70,8 @@ scripts\start-rust.cmd --test "你好"       :: 合成并播放一句后退出
 的不动）。后台托管模式带心跳看门狗：托盘被强杀/崩溃约 15s 后，朗读器会自动退出并回收采集器。
 
 **弹幕窗口**：托盘右键「显示弹幕窗口」打开（独立进程；关闭不影响采集，可再次打开）。窗口读取
-结构化事件流 `127.0.0.1:8796`（`ui.event_port` 可配），支持按类型过滤、搜索、暂停、复制、自动滚动。
+结构化事件流 `127.0.0.1:8796`（`ui.event_port` 可配，实际端口写入 `logs/.event_port`），支持按类型过滤、搜索、暂停、复制、自动滚动。
+消费方契约见 [`docs/EVENT_CONTRACT.md`](docs/EVENT_CONTRACT.md)；danmaku 不包含任何数字人协议适配。
 
 托盘「语音朗读（总开关）」可关闭/开启本地朗读（DH 转发不受影响，热生效）。
 托盘「切换直播间」可改抖音/B站房号（约 1–3 秒热重连，不重启进程）或快手直播间 id（写入后需重启朗读器生效）。
@@ -114,8 +115,8 @@ reader 策略、以及用 mock DH 服务校验 `/api/danmaku` 请求体与节流
 推送 `v*` 标签即触发 Release 构建（Windows x86_64）：
 
 ```
-git tag v0.3.3
-git push origin v0.3.3
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 产物 `danmaku-<tag>-windows-x86_64.zip` 含 `danmaku.exe`、`config.example.json`、
