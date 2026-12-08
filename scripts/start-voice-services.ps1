@@ -130,7 +130,16 @@ if (-not ($bridgeUp -and $omniUp)) {
   if ($pids.Count -gt 0) {
     $logDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'logs'
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-    [IO.File]::WriteAllLines((Join-Path $logDir 'voice.pids'), ($pids | ForEach-Object { [string]$_ }), (New-Object System.Text.UTF8Encoding($false)))
+    # PID + process start ticks: a reused PID alone must never be killed later.
+    $lines = foreach ($vp in $pids) {
+      $proc = Get-Process -Id $vp -ErrorAction SilentlyContinue
+      if ($proc) {
+        $ticks = ''
+        try { $ticks = [string]$proc.StartTime.ToUniversalTime().Ticks } catch {}
+        '{0}|{1}|{2}' -f $vp, $ticks, $proc.ProcessName
+      }
+    }
+    [IO.File]::WriteAllLines((Join-Path $logDir 'voice.pids'), $lines, (New-Object System.Text.UTF8Encoding($false)))
     Say ('  已记录本栈启动的服务 PID: ' + ($pids -join ', ') + '（托盘退出时一并停止）') DarkGray
   }
 }

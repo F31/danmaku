@@ -10,7 +10,11 @@ if (-not $mutex.WaitOne(0)) { exit 0 }
 $script:WinPidFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'logs\window.pid'
 try {
   New-Item -ItemType Directory -Force -Path (Split-Path $script:WinPidFile -Parent) | Out-Null
-  [IO.File]::WriteAllText($script:WinPidFile, [string]$PID, (New-Object System.Text.UTF8Encoding($false)))
+  $pidLine = [string]$PID
+  try {
+    $pidLine = "$PID|$([System.Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().Ticks)"
+  } catch {}
+  [IO.File]::WriteAllText($script:WinPidFile, $pidLine, (New-Object System.Text.UTF8Encoding($false)))
 } catch {}
 
 $script:events = New-Object System.Collections.ArrayList

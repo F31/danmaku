@@ -94,12 +94,42 @@ function Get-EventPort {
   return 8796
 }
 
+function Get-StartTicks([int]$id) {
+  try {
+    $p = Get-Process -Id $id -ErrorAction Stop
+    return [string]$p.StartTime.ToUniversalTime().Ticks
+  } catch { return '' }
+}
+
+# A PID alone is unsafe: Windows may reuse it. New files carry the process start
+# time; the legacy PID-only format is only trusted if it still looks like the viewer.
+function Test-WindowPid([string]$raw) {
+  if (-not $raw) { return $false }
+  $parts = $raw.Trim().Split('|')
+  $p = 0
+  if (-not [int]::TryParse($parts[0].Trim(), [ref]$p) -or $p -le 0) { return $false }
+  if ($parts.Length -ge 2 -and $parts[1].Trim()) {
+    $actual = Get-StartTicks $p
+    return ($actual -and $actual -eq $parts[1].Trim())
+  }
+  try {
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction Stop
+    return ($proc -and ($proc.Name -in @('powershell.exe', 'pwsh.exe')) -and
+      $proc.CommandLine -match 'danmaku-window\.ps1')
+  } catch { return $false }
+}
+
 function Stop-WindowViewer {
   $f = Join-Path $LogDir 'window.pid'
   if (-not (Test-Path $f)) { return }
   try {
-    $wpid = [int]((Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1))
-    if ($wpid -gt 0) { Stop-Process -Id $wpid -Force -ErrorAction SilentlyContinue }
+    $raw = [string]((Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1))
+    if (Test-WindowPid $raw) {
+      $wpid = [int]($raw.Trim().Split('|')[0])
+      Stop-Process -Id $wpid -Force -ErrorAction SilentlyContinue
+    } elseif ($raw) {
+      Write-TrayLog "跳过过期窗口 PID 记录: $raw"
+    }
   } catch {}
   Remove-Item $f -Force -ErrorAction SilentlyContinue
 }
@@ -109,9 +139,18 @@ function Stop-TrackedVoice {
   if (-not (Test-Path $pidFile)) { return }
   try {
     foreach ($line in (Get-Content $pidFile -ErrorAction SilentlyContinue)) {
+      $parts = $line.Trim().Split('|')
       $p = 0
-      if ([int]::TryParse(($line.Trim()), [ref]$p) -and $p -gt 0) {
+      if (-not [int]::TryParse($parts[0].Trim(), [ref]$p) -or $p -le 0) { continue }
+      if ($parts.Length -lt 2 -or -not $parts[1].Trim()) {
+        Write-TrayLog "跳过旧格式语音 PID 记录: $p"
+        continue
+      }
+      $actual = Get-StartTicks $p
+      if ($actual -and $actual -eq $parts[1].Trim()) {
         try { Stop-Process -Id $p -Force -ErrorAction Stop } catch {}
+      } else {
+        Write-TrayLog "跳过过期语音 PID 记录: $p"
       }
     }
   } catch {}

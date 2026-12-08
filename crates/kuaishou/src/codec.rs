@@ -199,7 +199,7 @@ fn parse_notice(msg: &[u8]) -> Option<Event> {
     if nick.is_empty() || content.is_empty() {
         return None;
     }
-    const ENTER_WORDS: [&str; 5] = ["进入", "来了", "来到", "加入", "进场"];
+    const ENTER_WORDS: [&str; 4] = ["进入", "来了", "来到", "进场"];
     if !ENTER_WORDS.iter().any(|w| content.contains(w)) {
         return None;
     }
@@ -250,5 +250,31 @@ fn parse_message(msg: &[u8]) -> Option<Event> {
         } else {
             Some(Event::Chat { nick, uid, content })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(content: &str) -> Vec<u8> {
+        let mut user = Vec::new();
+        field_string(&mut user, 1, "eid1");
+        field_string(&mut user, 2, "小明");
+        let mut msg = Vec::new();
+        field_bytes(&mut msg, 2, &user);
+        field_string(&mut msg, 4, content);
+        msg
+    }
+
+    #[test]
+    fn room_entry_notice_is_enter_room() {
+        let ev = parse_notice(&notice("小明进入直播间")).unwrap();
+        assert!(matches!(ev, Event::EnterRoom { .. }));
+    }
+
+    #[test]
+    fn fan_club_join_is_not_room_entry() {
+        assert!(parse_notice(&notice("小明加入了粉丝团")).is_none());
     }
 }
