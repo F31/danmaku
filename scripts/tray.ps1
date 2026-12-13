@@ -357,7 +357,8 @@ function Restart-Reader {
   try { if (Test-Path $QuitFlag) { Remove-Item $QuitFlag -Force } } catch {}
   $cmd = Join-Path $PSScriptRoot 'start-rust.cmd'
   if (-not (Test-Path $cmd)) { return "❌ 找不到 $cmd" }
-  Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'start-rust.cmd' `
+  # Use the full path: cmd's working directory is $Root, where start-rust.cmd does not live.
+  Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$cmd`"" `
     -WorkingDirectory $Root -WindowStyle Minimized
   # 等新实例真正起来(danmaku.exe 启动 + 采集器连接要几秒; 固定等 3 秒会误报"没检测到")
   $t2 = (Get-Date).AddSeconds(20)
